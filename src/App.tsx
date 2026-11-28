@@ -335,6 +335,7 @@ function MainApp() {
           {activeTab === 'dashboard' && (
             <MonthlyDashboard
               records={claimRecords}
+              repTransactions={repTransactions}
               loading={loadingData}
               onOpenImport={() => setImportOpen(true)}
               onLoadSampleData={async () => {

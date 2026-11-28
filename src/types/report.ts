@@ -398,3 +398,144 @@ export function computeFundBreakdown(totals: AggregateTotals): FundSummaryItem[]
     },
   ];
 }
+
+export interface DashboardKpis {
+  recoveryRatePct: number;
+  unrecoveredRatePct: number;
+  caseApprovalRatePct: number;
+  compensatedCases: number;
+  evaluatedCases: number;
+  uncompensatedCases: number;
+  appealRecoveryPct: number;
+  avgClaimPerCase: number;
+  avgReceivedPerCompensatedCase: number;
+  avgCompensationDays: number | null;
+  minCompensationDays: number | null;
+  maxCompensationDays: number | null;
+  leadTimeSampleCount: number;
+}
+
+function parseFlexibleServiceDate(raw: string): Date | null {
+  const s = (raw || '').trim();
+  if (!s) return null;
+
+  // YYYY-MM-DD or YYYY/MM/DD (optionally with time)
+  const isoMatch = s.match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (isoMatch) {
+    let y = Number(isoMatch[1]);
+    const m = Number(isoMatch[2]);
+    const d = Number(isoMatch[3]);
+    if (y >= 2400) y -= 543;
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return new Date(y, m - 1, d);
+    }
+  }
+
+  // DD/MM/YYYY or DD-MM-YYYY (CE or Thai BE)
+  const dmyMatch = s.match(/(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+  if (dmyMatch) {
+    const d = Number(dmyMatch[1]);
+    const m = Number(dmyMatch[2]);
+    let y = Number(dmyMatch[3]);
+    if (y >= 2400) y -= 543;
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return new Date(y, m - 1, d);
+    }
+  }
+
+  return null;
+}
+
+function getRepCycleClosingDate(monthKey: string, repCode: string): Date | null {
+  let adYear: number | null = null;
+  let monthNum: number | null = null;
+
+  if (SCHEMA_LIMITS.MONTH_KEY_REGEX.test(monthKey)) {
+    const y = Number(monthKey.slice(0, 4));
+    const m = Number(monthKey.slice(5, 7));
+    adYear = y >= 2400 ? y - 543 : y;
+    monthNum = m;
+  } else {
+    const repMatch = (repCode || '').match(/(6\d|7\d)(0[1-9]|1[0-2])\d{3,}/);
+    if (repMatch) {
+      adYear = 2500 + Number(repMatch[1]) - 543;
+      monthNum = Number(repMatch[2]);
+    }
+  }
+
+  if (!adYear || !monthNum || monthNum < 1 || monthNum > 12) return null;
+  // Day 0 of next month = exact last day of the REP statement month
+  return new Date(adYear, monthNum, 0);
+}
+
+export function computeDashboardKpis(
+  records: ClaimRecord[],
+  repTransactions: RepTransaction[] = []
+): DashboardKpis {
+  const totals = computeAggregateTotals(records);
+  const recoveryRatePct =
+    totals.claimedAmount > 0
+      ? Math.min(100, (totals.summaryAmount / totals.claimedAmount) * 100)
+      : 0;
+  const unrecoveredRatePct =
+    totals.claimedAmount > 0 ? Math.max(0, 100 - recoveryRatePct) : 0;
+
+  const compensatedCases = totals.normalCompensatedCases + totals.appealReceivedCases;
+  const uncompensatedCases = totals.totalUncompensatedCases;
+  const evaluatedCases = compensatedCases + uncompensatedCases;
+  const caseApprovalRatePct =
+    evaluatedCases > 0 ? (compensatedCases / evaluatedCases) * 100 : 0;
+
+  const appealRecoveryPct =
+    totals.claimedAmount > 0
+      ? Math.min(100, (totals.appealReceivedAmount / totals.claimedAmount) * 100)
+      : 0;
+
+  const avgClaimPerCase =
+    totals.totalCases > 0 ? totals.claimedAmount / totals.totalCases : 0;
+  const avgReceivedPerCompensatedCase =
+    compensatedCases > 0 ? totals.summaryAmount / compensatedCases : 0;
+
+  // Compute NHSO reimbursement lead time (days from visitDate to REP cycle closing date)
+  const paidTxs = repTransactions.filter((t) => (t.totalComp || 0) > 0);
+  const candidateTxs = paidTxs.length > 0 ? paidTxs : repTransactions;
+
+  const leadTimes: number[] = [];
+  for (const tx of candidateTxs) {
+    const visit = parseFlexibleServiceDate(tx.visitDate);
+    const repDate = getRepCycleClosingDate(tx.monthKey, tx.repCode);
+    if (!visit || !repDate) continue;
+    const diffDays = Math.round((repDate.getTime() - visit.getTime()) / 86_400_000);
+    if (diffDays >= 0 && diffDays <= 730) {
+      leadTimes.push(diffDays);
+    }
+  }
+
+  let avgCompensationDays: number | null = null;
+  let minCompensationDays: number | null = null;
+  let maxCompensationDays: number | null = null;
+
+  if (leadTimes.length > 0) {
+    const sum = leadTimes.reduce((a, b) => a + b, 0);
+    avgCompensationDays = sum / leadTimes.length;
+    minCompensationDays = Math.min(...leadTimes);
+    maxCompensationDays = Math.max(...leadTimes);
+  }
+
+  return {
+    recoveryRatePct,
+    unrecoveredRatePct,
+    caseApprovalRatePct,
+    compensatedCases,
+    evaluatedCases,
+    uncompensatedCases,
+    appealRecoveryPct,
+    avgClaimPerCase,
+    avgReceivedPerCompensatedCase,
+    avgCompensationDays,
+    minCompensationDays,
+    maxCompensationDays,
+    leadTimeSampleCount: leadTimes.length,
+  };
+}
+

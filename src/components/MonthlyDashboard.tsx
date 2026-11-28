@@ -3,18 +3,21 @@ import { FileSpreadsheet, Upload } from 'lucide-react';
 import {
   ClaimRecord,
   computeAggregateTotals,
+  computeDashboardKpis,
   computeFiscalYearSummary,
   computeFundBreakdown,
   computeMonthlySummaries,
   formatMonthKeyThai,
   getCurrentThaiFiscalYearBE,
   getThaiFiscalYearBE,
+  RepTransaction,
 } from '../types/report';
 import { MonthlyTrendLineChart } from './MonthlyTrendLineChart';
 import { SixMonthComparisonBarChart } from './SixMonthComparisonBarChart';
 
 interface MonthlyDashboardProps {
   records: ClaimRecord[];
+  repTransactions?: RepTransaction[];
   loading: boolean;
   onOpenImport: () => void;
   onLoadSampleData: () => Promise<void>;
@@ -35,6 +38,7 @@ function fmtInt(val: number): string {
 
 export const MonthlyDashboard: React.FC<MonthlyDashboardProps> = ({
   records,
+  repTransactions = [],
   loading,
   onOpenImport,
   onLoadSampleData,
@@ -83,7 +87,16 @@ export const MonthlyDashboard: React.FC<MonthlyDashboardProps> = ({
     return records.filter((r) => r.monthKey === selectedMonth);
   }, [records, selectedMonth]);
 
+  const filteredRepTransactions = useMemo(() => {
+    if (selectedMonth === 'ALL') return repTransactions;
+    return repTransactions.filter((t) => t.monthKey === selectedMonth);
+  }, [repTransactions, selectedMonth]);
+
   const totals = useMemo(() => computeAggregateTotals(filteredRecords), [filteredRecords]);
+  const kpis = useMemo(
+    () => computeDashboardKpis(filteredRecords, filteredRepTransactions),
+    [filteredRecords, filteredRepTransactions]
+  );
   const funds = useMemo(() => computeFundBreakdown(totals), [totals]);
 
   const totalFundSum = funds.reduce((s, f) => s + f.amount, 0);
@@ -399,6 +412,127 @@ export const MonthlyDashboard: React.FC<MonthlyDashboardProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Performance KPIs Row: Recovery Rate, NHSO Avg Compensation Time, Case Approval, Unit Value */}
+      <section aria-label="ตัวชี้วัดประสิทธิภาพการเบิกจ่าย สปสช." className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-slate-800">
+            ตัวชี้วัดประสิทธิภาพการเบิกจ่ายและชดเชย สปสช. (Performance KPIs)
+          </h3>
+          <span className="text-xs text-slate-500 font-mono-nums">
+            {selectedMonth === 'ALL'
+              ? `คำนวณจากข้อมูลทั้งหมด (${totals.recordCount} งวด)`
+              : `เฉพาะเดือน ${formatMonthKeyThai(selectedMonth)}`}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {/* KPI 1: Recovery Rate */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between">
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <span className="text-xs font-medium text-slate-500">
+                  Recovery Rate (ชดเชยจริง / พึงรับ)
+                </span>
+                <span
+                  className={`text-[11px] font-semibold font-sans ${
+                    kpis.recoveryRatePct >= 85
+                      ? 'text-emerald-700'
+                      : kpis.recoveryRatePct >= 65
+                        ? 'text-amber-700'
+                        : 'text-red-600'
+                  }`}
+                >
+                  {kpis.recoveryRatePct >= 85
+                    ? 'เกณฑ์ดี'
+                    : kpis.recoveryRatePct >= 65
+                      ? 'ปานกลาง'
+                      : 'ต้องติดตาม'}
+                </span>
+              </div>
+              <div className="text-2xl font-semibold text-teal-700 font-mono-nums">
+                {kpis.recoveryRatePct.toFixed(2)}%
+              </div>
+              <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden mt-3">
+                <div
+                  className="h-full bg-teal-600 rounded-full transition-all duration-300"
+                  style={{ width: `${Math.min(100, kpis.recoveryRatePct)}%` }}
+                />
+              </div>
+            </div>
+            <div className="text-xs text-slate-500 mt-3 font-mono-nums">
+              ไม่ได้รับชดเชย {kpis.unrecoveredRatePct.toFixed(1)}% (฿{fmtCurrency(totals.claimGap)})
+            </div>
+          </div>
+
+          {/* KPI 2: Average NHSO Compensation Lead Time */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between">
+            <div>
+              <div className="text-xs font-medium text-slate-500 mb-2">
+                ระยะเวลาเฉลี่ยการชดเชยเงิน สปสช.
+              </div>
+              <div className="text-2xl font-semibold text-sky-700 font-mono-nums">
+                {kpis.avgCompensationDays !== null
+                  ? `${kpis.avgCompensationDays.toFixed(1)} วัน`
+                  : 'รอข้อมูล REP รายเคส'}
+              </div>
+            </div>
+            <div className="text-xs text-slate-500 mt-3 font-mono-nums leading-relaxed">
+              {kpis.avgCompensationDays !== null ? (
+                <>
+                  เร็วสุด {kpis.minCompensationDays} วัน · ช้าสุด {kpis.maxCompensationDays} วัน
+                  <span className="block text-[11px] text-slate-400 font-sans mt-0.5">
+                    เฉลี่ยจากวันเข้ารักษาถึงปิดงวด REP ({fmtInt(kpis.leadTimeSampleCount)} เคส)
+                  </span>
+                </>
+              ) : (
+                <span className="font-sans">
+                  นำเข้าไฟล์ REP ที่มีวันเข้ารักษาเพื่อคำนวณจำนวนวันเฉลี่ย
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* KPI 3: Case Approval Rate */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between">
+            <div>
+              <div className="text-xs font-medium text-slate-500 mb-2">
+                อัตราเคสผ่านเกณฑ์ชดเชย (Approval Rate)
+              </div>
+              <div className="text-2xl font-semibold text-emerald-700 font-mono-nums">
+                {kpis.caseApprovalRatePct.toFixed(1)}%
+              </div>
+              <div className="h-1.5 w-full bg-red-100 rounded-full overflow-hidden mt-3">
+                <div
+                  className="h-full bg-emerald-600 rounded-full transition-all duration-300"
+                  style={{ width: `${Math.min(100, kpis.caseApprovalRatePct)}%` }}
+                />
+              </div>
+            </div>
+            <div className="text-xs text-slate-500 mt-3 font-mono-nums">
+              ผ่าน {fmtInt(kpis.compensatedCases)} / {fmtInt(kpis.evaluatedCases)} เคส
+            </div>
+          </div>
+
+          {/* KPI 4: Avg Value per Case & Appeal Recovery */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between">
+            <div>
+              <div className="text-xs font-medium text-slate-500 mb-2">
+                ยอดชดเชยเฉลี่ยต่อเคสที่ได้รับเงิน
+              </div>
+              <div className="text-2xl font-semibold text-slate-900 font-mono-nums">
+                ฿{fmtCurrency(kpis.avgReceivedPerCompensatedCase)}
+              </div>
+            </div>
+            <div className="text-xs text-slate-500 mt-3 font-mono-nums leading-relaxed">
+              เรียกเก็บเฉลี่ย ฿{fmtCurrency(kpis.avgClaimPerCase)}/เคส
+              <span className="block text-[11px] text-sky-700 mt-0.5">
+                สัดส่วนอุทธรณ์สำเร็จ +{kpis.appealRecoveryPct.toFixed(2)}% ของพึงรับ
+              </span>
+            </div>
+          </div>
+        </div>
+      </section>
 
       {/* Recharts Visualizations: 12-Month Trend Line Chart + 6-Month Comparative Bar Chart */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
