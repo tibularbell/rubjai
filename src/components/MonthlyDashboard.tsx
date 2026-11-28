@@ -11,6 +11,7 @@ import {
   getThaiFiscalYearBE,
 } from '../types/report';
 import { MonthlyTrendLineChart } from './MonthlyTrendLineChart';
+import { SixMonthComparisonBarChart } from './SixMonthComparisonBarChart';
 
 interface MonthlyDashboardProps {
   records: ClaimRecord[];
@@ -399,12 +400,19 @@ export const MonthlyDashboard: React.FC<MonthlyDashboardProps> = ({
         </div>
       </div>
 
-      {/* 12-Month Full Year Recharts Line Chart: Receivable (Claimed) vs Actual Received */}
-      <MonthlyTrendLineChart
-        records={records}
-        selectedMonth={selectedMonth}
-        onSelectMonth={(m) => setSelectedMonth(m)}
-      />
+      {/* Recharts Visualizations: 12-Month Trend Line Chart + 6-Month Comparative Bar Chart */}
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+        <MonthlyTrendLineChart
+          records={records}
+          selectedMonth={selectedMonth}
+          onSelectMonth={(m) => setSelectedMonth(m)}
+        />
+        <SixMonthComparisonBarChart
+          records={records}
+          selectedMonth={selectedMonth}
+          onSelectMonth={(m) => setSelectedMonth(m)}
+        />
+      </div>
 
       {/* Main Analytics Split: Monthly Chart (7 cols) + Uncompensated Cases Analysis (5 cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
