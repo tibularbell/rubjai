@@ -12,6 +12,7 @@ import {
   getThaiFiscalYearBE,
   RepTransaction,
 } from '../types/report';
+import { AnnualCumulativeAreaChart } from './AnnualCumulativeAreaChart';
 import { MonthlyTrendLineChart } from './MonthlyTrendLineChart';
 import { SixMonthComparisonBarChart } from './SixMonthComparisonBarChart';
 
@@ -47,6 +48,7 @@ export const MonthlyDashboard: React.FC<MonthlyDashboardProps> = ({
 }) => {
   const [selectedMonth, setSelectedMonth] = useState<string>('ALL');
   const [selectedFiscalYear, setSelectedFiscalYear] = useState<number | null>(null);
+  const [dashboardTab, setDashboardTab] = useState<'all' | 'monthly' | 'annual'>('all');
   const [hoveredMonth, setHoveredMonth] = useState<string | null>(null);
   const [loadingSample, setLoadingSample] = useState(false);
 
@@ -182,6 +184,49 @@ export const MonthlyDashboard: React.FC<MonthlyDashboardProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* Dashboard View Sub-Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl px-4 py-3">
+        <div className="inline-flex items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg">
+          <button
+            type="button"
+            onClick={() => setDashboardTab('all')}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+              dashboardTab === 'all'
+                ? 'bg-white text-teal-800 shadow-xs border border-slate-200'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            ภาพรวมแดชบอร์ดทั้งหมด
+          </button>
+          <button
+            type="button"
+            onClick={() => setDashboardTab('monthly')}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+              dashboardTab === 'monthly'
+                ? 'bg-white text-teal-800 shadow-xs border border-slate-200'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            วิเคราะห์รายเดือน &amp; KPIs
+          </button>
+          <button
+            type="button"
+            onClick={() => setDashboardTab('annual')}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+              dashboardTab === 'annual'
+                ? 'bg-white text-teal-800 shadow-xs border border-slate-200'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            สรุปผลภาพรวมรายปี (ยอดสะสม Area Chart)
+          </button>
+        </div>
+
+        <span className="text-xs text-slate-500 font-mono-nums">
+          ข้อมูลทั้งหมด {records.length} งวด · {monthlyList.length} เดือน
+        </span>
+      </div>
+
       {/* Top Fiscal Year Summary Cards (Total Receivable/Payable & Monthly Averages) */}
       <section aria-label="สรุปสถิติปีงบประมาณ" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -300,6 +345,9 @@ export const MonthlyDashboard: React.FC<MonthlyDashboardProps> = ({
         </div>
       </section>
 
+      {/* Monthly Section (hidden when focusing solely on Annual Cumulative Overview tab) */}
+      {dashboardTab !== 'annual' && (
+        <>
       {/* Month Segmented Filter */}
       <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-slate-200">
         <div>
@@ -826,6 +874,19 @@ export const MonthlyDashboard: React.FC<MonthlyDashboardProps> = ({
           ))}
         </div>
       </div>
+        </>
+      )}
+
+      {/* Annual Cumulative Overview Area Chart (visible in All and Annual tabs) */}
+      {dashboardTab !== 'monthly' && (
+        <AnnualCumulativeAreaChart
+          key={dashboardTab === 'annual' ? 'annual-expanded' : 'annual-default'}
+          records={records}
+          selectedMonth={selectedMonth}
+          onSelectMonth={(m) => setSelectedMonth(m)}
+          showTableByDefault={dashboardTab === 'annual'}
+        />
+      )}
     </div>
   );
 };

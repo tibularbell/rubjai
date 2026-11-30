@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   BarChart3,
   BookOpen,
+  DatabaseBackup,
   FileText,
   KeyRound,
   LogIn,
@@ -41,6 +42,7 @@ function MainApp() {
     syncApiGateway,
     saveUnitSettings,
     importClaimRecords,
+    restoreFromJsonBackup,
     updateClaimRow,
     deleteClaimRecord,
     clearAllClaimRecords,
@@ -204,6 +206,21 @@ function MainApp() {
           </div>
           <button
             type="button"
+            onClick={() => {
+              setActiveTab('sso');
+              setTimeout(() => {
+                document
+                  .getElementById('json-backup-section')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }, 80);
+            }}
+            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors"
+          >
+            <DatabaseBackup className="w-3.5 h-3.5 text-teal-700" />
+            สำรอง &amp; กู้คืน (.json)
+          </button>
+          <button
+            type="button"
             onClick={() => setManualOpen(true)}
             className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg transition-colors"
           >
@@ -256,6 +273,22 @@ function MainApp() {
               ))}
             </nav>
             <div className="p-4 border-t border-slate-200 space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setActiveTab('sso');
+                  setTimeout(() => {
+                    document
+                      .getElementById('json-backup-section')
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }, 80);
+                }}
+                className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg"
+              >
+                <DatabaseBackup className="w-3.5 h-3.5 text-teal-700" />
+                สำรอง &amp; กู้คืน (.json)
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -392,10 +425,13 @@ function MainApp() {
             <SsoSubmissionView
               unitProfile={unitProfile}
               records={claimRecords}
+              repTransactions={repTransactions}
               submissions={ssoSubmissions}
               onSaveSettings={saveUnitSettings}
               onSubmitToSso={createSsoSubmission}
               onAcknowledge={acknowledgeSsoSubmission}
+              onRestoreBackup={restoreFromJsonBackup}
+              onNotify={showToast}
             />
           )}
 

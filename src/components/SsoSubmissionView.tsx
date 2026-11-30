@@ -5,14 +5,18 @@ import {
   computeAggregateTotals,
   computeMonthlySummaries,
   formatMonthKeyThai,
+  RepTransaction,
   SCHEMA_LIMITS,
   SsoSubmission,
   UnitProfile,
 } from '../types/report';
+import type { RphstBackupPayload } from '../utils/jsonBackup';
+import { JsonBackupPanel } from './JsonBackupPanel';
 
 interface SsoSubmissionViewProps {
   unitProfile: UnitProfile | null;
   records: ClaimRecord[];
+  repTransactions: RepTransaction[];
   submissions: SsoSubmission[];
   onSaveSettings: (updates: {
     unitCode: string;
@@ -23,6 +27,11 @@ interface SsoSubmissionViewProps {
   }) => Promise<void>;
   onSubmitToSso: (monthKey: string) => Promise<{ forwarded: boolean; message: string }>;
   onAcknowledge: (submissionId: string) => Promise<void>;
+  onRestoreBackup: (
+    payload: RphstBackupPayload,
+    options: { mode: 'replace' | 'append'; restoreUnitProfile: boolean }
+  ) => Promise<void>;
+  onNotify?: (msg: string) => void;
 }
 
 function fmtMoney(n: number): string {
@@ -44,10 +53,13 @@ function fmtDateTime(val: unknown): string {
 export const SsoSubmissionView: React.FC<SsoSubmissionViewProps> = ({
   unitProfile,
   records,
+  repTransactions,
   submissions,
   onSaveSettings,
   onSubmitToSso,
   onAcknowledge,
+  onRestoreBackup,
+  onNotify,
 }) => {
   const [unitCode, setUnitCode] = useState('');
   const [unitName, setUnitName] = useState('');
@@ -300,6 +312,16 @@ export const SsoSubmissionView: React.FC<SsoSubmissionViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* JSON Backup & Restore System */}
+      <JsonBackupPanel
+        unitProfile={unitProfile}
+        records={records}
+        repTransactions={repTransactions}
+        submissions={submissions}
+        onRestoreBackup={onRestoreBackup}
+        onNotify={onNotify}
+      />
 
       {/* Submission History Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">

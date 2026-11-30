@@ -24,6 +24,7 @@ import {
   SsoSubmission,
   UnitProfile,
 } from '../types/report';
+import type { RphstBackupPayload } from '../utils/jsonBackup';
 
 function clampNum(n: number): number {
   if (!Number.isFinite(n)) return 0;
@@ -672,6 +673,36 @@ export function useRphstData() {
     }
   }, [user, claimRecords, repTransactions]);
 
+  const restoreFromJsonBackup = useCallback(
+    async (
+      payload: RphstBackupPayload,
+      options: { mode: 'replace' | 'append'; restoreUnitProfile: boolean }
+    ) => {
+      if (!user) return;
+      if (options.restoreUnitProfile && payload.unitProfile) {
+        await saveUnitSettings({
+          unitCode: payload.unitProfile.unitCode,
+          unitName: payload.unitProfile.unitName,
+          districtName: payload.unitProfile.districtName,
+          templateVersion: payload.unitProfile.templateVersion,
+          ssoEndpointUrl: payload.unitProfile.ssoEndpointUrl,
+        });
+      }
+      if (
+        options.mode === 'replace' ||
+        payload.claimRecords.length > 0 ||
+        payload.repTransactions.length > 0
+      ) {
+        await importClaimRecords(
+          payload.claimRecords,
+          options.mode,
+          payload.repTransactions
+        );
+      }
+    },
+    [user, saveUnitSettings, importClaimRecords]
+  );
+
   const createSsoSubmission = useCallback(
     async (monthKey: string) => {
       if (!user || !unitProfile) return { forwarded: false, message: '' };
@@ -842,6 +873,7 @@ export function useRphstData() {
     syncApiGateway,
     saveUnitSettings,
     importClaimRecords,
+    restoreFromJsonBackup,
     updateClaimPayableAndNote,
     updateClaimRow,
     deleteClaimRecord,
