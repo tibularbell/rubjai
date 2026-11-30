@@ -400,6 +400,211 @@
         "importBatchId",
         "createdAt"
       ]
+    },
+    "DistrictImportFile": {
+      "title": "DistrictImportFile",
+      "description": "Immutable audit record of a report file imported into the SSO District Overview, storing SHA-256 hash for strict duplicate file prevention.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "unitId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "fileFormat": {
+          "type": "string",
+          "enum": ["json", "csv", "excel"],
+          "maxLength": 16
+        },
+        "fileSizeBytes": { "type": "number" },
+        "unitCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "unitName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "districtName": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "recordCount": { "type": "number" },
+        "importedRecordCount": { "type": "number" },
+        "replacedRecordCount": { "type": "number" },
+        "skippedRecordCount": { "type": "number" },
+        "totalClaimedAmount": { "type": "number" },
+        "totalReceivedAmount": { "type": "number" },
+        "totalPayableAmount": { "type": "number" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "unitId",
+        "fileHash",
+        "fileName",
+        "fileFormat",
+        "fileSizeBytes",
+        "unitCode",
+        "unitName",
+        "districtName",
+        "recordCount",
+        "importedRecordCount",
+        "replacedRecordCount",
+        "skippedRecordCount",
+        "totalClaimedAmount",
+        "totalReceivedAmount",
+        "totalPayableAmount",
+        "createdAt"
+      ]
+    },
+    "DistrictClaimRecord": {
+      "title": "DistrictClaimRecord",
+      "description": "Aggregated V.3 5367 period record imported from a subdistrict RPHST into the SSO District Overview.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "unitId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sourceUnitCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sourceUnitName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "sourceDistrictName": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "sourceFileId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sourceFileHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "sourceFileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "seqNo": { "type": "number" },
+        "reportPeriod": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "monthKey": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "totalCases": { "type": "number" },
+        "claimedAmount": { "type": "number" },
+        "normalReceivedAmount": { "type": "number" },
+        "normalCompensatedCases": { "type": "number" },
+        "normalUncompensatedCases": { "type": "number" },
+        "appealReceivedAmount": { "type": "number" },
+        "appealReceivedCases": { "type": "number" },
+        "appealUncompensatedCases": { "type": "number" },
+        "herbalAmount": { "type": "number" },
+        "herbalCases": { "type": "number" },
+        "aeAmount": { "type": "number" },
+        "aeCases": { "type": "number" },
+        "ppAmount": { "type": "number" },
+        "ppCases": { "type": "number" },
+        "fsAmount": { "type": "number" },
+        "fsCases": { "type": "number" },
+        "summaryAmount": { "type": "number" },
+        "summaryCases": { "type": "number" },
+        "payableAmount": { "type": "number" },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "unitId",
+        "sourceUnitCode",
+        "sourceUnitName",
+        "sourceDistrictName",
+        "sourceFileId",
+        "sourceFileHash",
+        "sourceFileName",
+        "seqNo",
+        "reportPeriod",
+        "monthKey",
+        "totalCases",
+        "claimedAmount",
+        "normalReceivedAmount",
+        "normalCompensatedCases",
+        "normalUncompensatedCases",
+        "appealReceivedAmount",
+        "appealReceivedCases",
+        "appealUncompensatedCases",
+        "herbalAmount",
+        "herbalCases",
+        "aeAmount",
+        "aeCases",
+        "ppAmount",
+        "ppCases",
+        "fsAmount",
+        "fsCases",
+        "summaryAmount",
+        "summaryCases",
+        "payableAmount",
+        "note",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -422,6 +627,14 @@
     "/units/{unitId}/repTransactions/{txId}": {
       "schema": { "$ref": "#/entities/RepTransaction" },
       "description": "Patient/transaction-level REP rows separated into normal (ข้อมูลปกติ) and appeal (ข้อมูลอุทธรณ์) per reportPeriod."
+    },
+    "/units/{unitId}/districtFiles/{fileId}": {
+      "schema": { "$ref": "#/entities/DistrictImportFile" },
+      "description": "Audit records and SHA-256 hashes of files received from RPHST units for SSO district aggregation."
+    },
+    "/units/{unitId}/districtRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/DistrictClaimRecord" },
+      "description": "District-level aggregated V.3 5367 period records tagged by source RPHST unitCode."
     }
   }
 }

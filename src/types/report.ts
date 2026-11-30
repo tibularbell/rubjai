@@ -539,3 +539,108 @@ export function computeDashboardKpis(
   };
 }
 
+export type DistrictFileFormat = 'json' | 'csv' | 'excel';
+
+export interface DistrictImportFile {
+  id: string;
+  ownerUid: string;
+  unitId: string;
+  fileHash: string;
+  fileName: string;
+  fileFormat: DistrictFileFormat;
+  fileSizeBytes: number;
+  unitCode: string;
+  unitName: string;
+  districtName: string;
+  recordCount: number;
+  importedRecordCount: number;
+  replacedRecordCount: number;
+  skippedRecordCount: number;
+  totalClaimedAmount: number;
+  totalReceivedAmount: number;
+  totalPayableAmount: number;
+  createdAt?: Timestamp | string;
+}
+
+export interface DistrictClaimRecordInput extends ClaimRecordInput {
+  sourceUnitCode: string;
+  sourceUnitName: string;
+  sourceDistrictName: string;
+}
+
+export interface DistrictClaimRecord extends DistrictClaimRecordInput {
+  id: string;
+  ownerUid: string;
+  unitId: string;
+  sourceFileId: string;
+  sourceFileHash: string;
+  sourceFileName: string;
+  createdAt?: Timestamp | string;
+}
+
+export interface DistrictUnitSummary extends AggregateTotals {
+  unitCode: string;
+  unitName: string;
+  districtName: string;
+  latestMonthKey: string;
+  latestMonthLabelTh: string;
+  fileCount: number;
+  recoveryRatePct: number;
+}
+
+export function computeDistrictUnitSummaries(
+  districtRecords: DistrictClaimRecord[],
+  districtFiles: DistrictImportFile[] = []
+): DistrictUnitSummary[] {
+  const byUnit = new Map<string, DistrictClaimRecord[]>();
+  const unitMeta = new Map<string, { unitName: string; districtName: string }>();
+
+  for (const rec of districtRecords) {
+    const code = rec.sourceUnitCode || 'UNKNOWN';
+    const list = byUnit.get(code) ?? [];
+    list.push(rec);
+    byUnit.set(code, list);
+    if (!unitMeta.has(code)) {
+      unitMeta.set(code, {
+        unitName: rec.sourceUnitName || `รพ.สต. ${code}`,
+        districtName: rec.sourceDistrictName || '',
+      });
+    }
+  }
+
+  const fileCountByUnit = new Map<string, number>();
+  for (const f of districtFiles) {
+    fileCountByUnit.set(f.unitCode, (fileCountByUnit.get(f.unitCode) ?? 0) + 1);
+  }
+
+  const summaries: DistrictUnitSummary[] = [];
+
+  for (const [unitCode, items] of byUnit.entries()) {
+    // Cast items cleanly since DistrictClaimRecord includes all ClaimRecordInput fields
+    const pseudoRecords: ClaimRecord[] = items.map((r) => ({
+      ...r,
+      importBatchId: r.sourceFileId,
+    }));
+    const totals = computeAggregateTotals(pseudoRecords);
+    const monthsSorted = Array.from(new Set(items.map((i) => i.monthKey))).sort((a, b) =>
+      b.localeCompare(a)
+    );
+    const latestMonthKey = monthsSorted[0] || '';
+    const meta = unitMeta.get(unitCode);
+
+    summaries.push({
+      unitCode,
+      unitName: meta?.unitName || `รพ.สต. ${unitCode}`,
+      districtName: meta?.districtName || '',
+      latestMonthKey,
+      latestMonthLabelTh: latestMonthKey ? formatMonthKeyThai(latestMonthKey) : '-',
+      fileCount: fileCountByUnit.get(unitCode) ?? 0,
+      recoveryRatePct: totals.compensationRatePct,
+      ...totals,
+    });
+  }
+
+  return summaries.sort((a, b) => a.unitCode.localeCompare(b.unitCode));
+}
+
+

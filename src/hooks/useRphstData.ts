@@ -18,12 +18,20 @@ import {
   ClaimRecord,
   ClaimRecordInput,
   computeAggregateTotals,
+  DistrictClaimRecord,
+  DistrictFileFormat,
+  DistrictImportFile,
   RepTransaction,
   RepTransactionInput,
   SCHEMA_LIMITS,
   SsoSubmission,
   UnitProfile,
 } from '../types/report';
+import {
+  computeRecordsSummaryForAudit,
+  getSampleDistrictUnitBatches,
+  sanitizeUnitCode,
+} from '../utils/districtImport';
 import type { RphstBackupPayload } from '../utils/jsonBackup';
 
 function clampNum(n: number): number {
@@ -53,6 +61,8 @@ export function useRphstData() {
   const [repTransactions, setRepTransactions] = useState<RepTransaction[]>([]);
   const [ssoSubmissions, setSsoSubmissions] = useState<SsoSubmission[]>([]);
   const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>([]);
+  const [districtFiles, setDistrictFiles] = useState<DistrictImportFile[]>([]);
+  const [districtRecords, setDistrictRecords] = useState<DistrictClaimRecord[]>([]);
   const [apiSyncStatus, setApiSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
   const [syncErrorMsg, setSyncErrorMsg] = useState<string | null>(null);
 
@@ -69,6 +79,8 @@ export function useRphstData() {
         setRepTransactions([]);
         setSsoSubmissions([]);
         setApiKeys([]);
+        setDistrictFiles([]);
+        setDistrictRecords([]);
         setLoadingData(false);
       }
     });
@@ -319,12 +331,117 @@ export function useRphstData() {
       }
     );
 
+    const distFilesPath = `units/${uid}/districtFiles`;
+    const distFilesQuery = query(
+      collection(db, distFilesPath),
+      where('ownerUid', '==', uid)
+    );
+    const unsubDistFiles = onSnapshot(
+      distFilesQuery,
+      (snap) => {
+        const list: DistrictImportFile[] = snap.docs
+          .map((d) => {
+            const v = d.data();
+            return {
+              id: d.id,
+              ownerUid: String(v.ownerUid),
+              unitId: String(v.unitId),
+              fileHash: String(v.fileHash || ''),
+              fileName: String(v.fileName || ''),
+              fileFormat: (v.fileFormat === 'json' || v.fileFormat === 'csv'
+                ? v.fileFormat
+                : 'excel') as DistrictFileFormat,
+              fileSizeBytes: Number(v.fileSizeBytes) || 0,
+              unitCode: String(v.unitCode || ''),
+              unitName: String(v.unitName || ''),
+              districtName: String(v.districtName || ''),
+              recordCount: Number(v.recordCount) || 0,
+              importedRecordCount: Number(v.importedRecordCount) || 0,
+              replacedRecordCount: Number(v.replacedRecordCount) || 0,
+              skippedRecordCount: Number(v.skippedRecordCount) || 0,
+              totalClaimedAmount: Number(v.totalClaimedAmount) || 0,
+              totalReceivedAmount: Number(v.totalReceivedAmount) || 0,
+              totalPayableAmount: Number(v.totalPayableAmount) || 0,
+              createdAt: v.createdAt,
+            };
+          })
+          .sort((a, b) => getCreatedMs(b.createdAt) - getCreatedMs(a.createdAt));
+        setDistrictFiles(list);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, distFilesPath);
+      }
+    );
+
+    const distRecsPath = `units/${uid}/districtRecords`;
+    const distRecsQuery = query(
+      collection(db, distRecsPath),
+      where('ownerUid', '==', uid)
+    );
+    const unsubDistRecs = onSnapshot(
+      distRecsQuery,
+      (snap) => {
+        const list: DistrictClaimRecord[] = snap.docs
+          .map((d) => {
+            const v = d.data();
+            return {
+              id: d.id,
+              ownerUid: String(v.ownerUid),
+              unitId: String(v.unitId),
+              sourceUnitCode: String(v.sourceUnitCode || ''),
+              sourceUnitName: String(v.sourceUnitName || ''),
+              sourceDistrictName: String(v.sourceDistrictName || ''),
+              sourceFileId: String(v.sourceFileId || ''),
+              sourceFileHash: String(v.sourceFileHash || ''),
+              sourceFileName: String(v.sourceFileName || ''),
+              seqNo: Number(v.seqNo) || 0,
+              reportPeriod: String(v.reportPeriod || ''),
+              monthKey: String(v.monthKey || ''),
+              totalCases: Number(v.totalCases) || 0,
+              claimedAmount: Number(v.claimedAmount) || 0,
+              normalReceivedAmount: Number(v.normalReceivedAmount) || 0,
+              normalCompensatedCases: Number(v.normalCompensatedCases) || 0,
+              normalUncompensatedCases: Number(v.normalUncompensatedCases) || 0,
+              appealReceivedAmount: Number(v.appealReceivedAmount) || 0,
+              appealReceivedCases: Number(v.appealReceivedCases) || 0,
+              appealUncompensatedCases: Number(v.appealUncompensatedCases) || 0,
+              herbalAmount: Number(v.herbalAmount) || 0,
+              herbalCases: Number(v.herbalCases) || 0,
+              aeAmount: Number(v.aeAmount) || 0,
+              aeCases: Number(v.aeCases) || 0,
+              ppAmount: Number(v.ppAmount) || 0,
+              ppCases: Number(v.ppCases) || 0,
+              fsAmount: Number(v.fsAmount) || 0,
+              fsCases: Number(v.fsCases) || 0,
+              summaryAmount: Number(v.summaryAmount) || 0,
+              summaryCases: Number(v.summaryCases) || 0,
+              payableAmount: Number(v.payableAmount) || 0,
+              note: String(v.note || ''),
+              createdAt: v.createdAt,
+            };
+          })
+          .sort((a, b) => {
+            const uCmp = a.sourceUnitCode.localeCompare(b.sourceUnitCode);
+            if (uCmp !== 0) return uCmp;
+            const mCmp = a.monthKey.localeCompare(b.monthKey);
+            if (mCmp !== 0) return mCmp;
+            return a.seqNo - b.seqNo;
+          });
+        setDistrictRecords(list);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, distRecsPath);
+      }
+    );
+
     return () => {
       unsubUnit();
       unsubClaims();
       unsubRepTx();
       unsubSso();
       unsubKeys();
+      unsubDistFiles();
+      unsubDistRecs();
     };
   }, [authReady, user]);
 
@@ -859,6 +976,245 @@ export function useRphstData() {
     [user]
   );
 
+  // 5. SSO District-level multi-unit import & audit actions
+  const importDistrictFile = useCallback(
+    async (params: {
+      fileHash: string;
+      fileName: string;
+      fileFormat: DistrictFileFormat;
+      fileSizeBytes: number;
+      unitCode: string;
+      unitName: string;
+      districtName: string;
+      recordsToImport: ClaimRecordInput[];
+      totalFileRecordCount: number;
+      deleteExistingRecordIds: string[];
+      skippedRecordCount: number;
+    }) => {
+      if (!user) throw new Error('กรุณาเข้าสู่ระบบก่อนนำเข้าข้อมูล');
+      const uid = user.uid;
+      const filesPath = `units/${uid}/districtFiles`;
+      const recordsPath = `units/${uid}/districtRecords`;
+
+      const cleanHash = params.fileHash.toLowerCase().trim();
+      if (!/^[a-f0-9]{64}$/.test(cleanHash)) {
+        throw new Error('ไม่สามารถตรวจสอบลายนิ้วมือไฟล์ (SHA-256) ได้');
+      }
+      if (districtFiles.some((f) => f.fileHash === cleanHash)) {
+        throw new Error(`ห้ามนำเข้าไฟล์ซ้ำ: "${params.fileName}" ถูกนำเข้าในระบบอำเภอแล้ว`);
+      }
+
+      const cleanUnitCode = sanitizeUnitCode(params.unitCode) || '00000';
+      const cleanUnitName =
+        params.unitName.trim().slice(0, SCHEMA_LIMITS.UNIT_NAME_MAX) || `รพ.สต. ${cleanUnitCode}`;
+      const cleanDistrictName = params.districtName
+        .trim()
+        .slice(0, SCHEMA_LIMITS.DISTRICT_NAME_MAX);
+      const cleanFileName = params.fileName.trim().slice(0, 240) || 'report';
+      const fileId = `dfile_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+      const auditTotals = computeRecordsSummaryForAudit(params.recordsToImport);
+
+      try {
+        // Delete overlapping period records if policy = replace_overlapping
+        if (params.deleteExistingRecordIds.length > 0) {
+          for (let i = 0; i < params.deleteExistingRecordIds.length; i += 400) {
+            const batch = writeBatch(db);
+            for (const delId of params.deleteExistingRecordIds.slice(i, i + 400)) {
+              batch.delete(doc(db, recordsPath, delId));
+            }
+            await batch.commit();
+          }
+        }
+
+        // Write DistrictImportFile audit document
+        await setDoc(doc(db, filesPath, fileId), {
+          ownerUid: uid,
+          unitId: uid,
+          fileHash: cleanHash,
+          fileName: cleanFileName,
+          fileFormat: params.fileFormat,
+          fileSizeBytes: clampNum(params.fileSizeBytes),
+          unitCode: cleanUnitCode,
+          unitName: cleanUnitName,
+          districtName: cleanDistrictName,
+          recordCount: clampNum(params.totalFileRecordCount),
+          importedRecordCount: clampNum(params.recordsToImport.length),
+          replacedRecordCount: clampNum(params.deleteExistingRecordIds.length),
+          skippedRecordCount: clampNum(params.skippedRecordCount),
+          totalClaimedAmount: clampNum(auditTotals.totalClaimed),
+          totalReceivedAmount: clampNum(auditTotals.totalReceived),
+          totalPayableAmount: clampNum(auditTotals.totalPayable),
+          createdAt: serverTimestamp(),
+        });
+
+        // Write DistrictClaimRecord documents in <=400 batches
+        const tsSeed = Date.now();
+        for (let i = 0; i < params.recordsToImport.length; i += 400) {
+          const chunk = params.recordsToImport.slice(i, i + 400);
+          const batch = writeBatch(db);
+          chunk.forEach((r, idx) => {
+            const recId = `drec_${tsSeed}_${i + idx}_${Math.random().toString(36).slice(2, 5)}`;
+            const monthKey = SCHEMA_LIMITS.MONTH_KEY_REGEX.test(r.monthKey)
+              ? r.monthKey
+              : '2026-01';
+            const reportPeriod =
+              r.reportPeriod.trim().slice(0, SCHEMA_LIMITS.REPORT_PERIOD_MAX) ||
+              `งวด ${i + idx + 1}`;
+            batch.set(doc(db, recordsPath, recId), {
+              ownerUid: uid,
+              unitId: uid,
+              sourceUnitCode: cleanUnitCode,
+              sourceUnitName: cleanUnitName,
+              sourceDistrictName: cleanDistrictName,
+              sourceFileId: fileId,
+              sourceFileHash: cleanHash,
+              sourceFileName: cleanFileName,
+              seqNo: clampNum(r.seqNo || i + idx + 1),
+              reportPeriod,
+              monthKey,
+              totalCases: clampNum(r.totalCases),
+              claimedAmount: clampNum(r.claimedAmount),
+              normalReceivedAmount: clampNum(r.normalReceivedAmount),
+              normalCompensatedCases: clampNum(r.normalCompensatedCases),
+              normalUncompensatedCases: clampNum(r.normalUncompensatedCases),
+              appealReceivedAmount: clampNum(r.appealReceivedAmount),
+              appealReceivedCases: clampNum(r.appealReceivedCases),
+              appealUncompensatedCases: clampNum(r.appealUncompensatedCases),
+              herbalAmount: clampNum(r.herbalAmount),
+              herbalCases: clampNum(r.herbalCases),
+              aeAmount: clampNum(r.aeAmount),
+              aeCases: clampNum(r.aeCases),
+              ppAmount: clampNum(r.ppAmount),
+              ppCases: clampNum(r.ppCases),
+              fsAmount: clampNum(r.fsAmount),
+              fsCases: clampNum(r.fsCases),
+              summaryAmount: clampNum(r.summaryAmount),
+              summaryCases: clampNum(r.summaryCases),
+              payableAmount: clampNum(r.payableAmount),
+              note: (r.note || '').trim().slice(0, SCHEMA_LIMITS.NOTE_MAX),
+              createdAt: serverTimestamp(),
+            });
+          });
+          await batch.commit();
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, filesPath);
+      }
+    },
+    [user, districtFiles]
+  );
+
+  const deleteDistrictFileBatch = useCallback(
+    async (fileId: string) => {
+      if (!user) return;
+      const uid = user.uid;
+      const filesPath = `units/${uid}/districtFiles`;
+      const recordsPath = `units/${uid}/districtRecords`;
+      const linkedRecords = districtRecords.filter((r) => r.sourceFileId === fileId);
+
+      try {
+        for (let i = 0; i < linkedRecords.length; i += 400) {
+          const batch = writeBatch(db);
+          for (const rec of linkedRecords.slice(i, i + 400)) {
+            batch.delete(doc(db, recordsPath, rec.id));
+          }
+          await batch.commit();
+        }
+        await deleteDoc(doc(db, filesPath, fileId));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `${filesPath}/${fileId}`);
+      }
+    },
+    [user, districtRecords]
+  );
+
+  const deleteDistrictUnit = useCallback(
+    async (unitCode: string) => {
+      if (!user) return;
+      const uid = user.uid;
+      const filesPath = `units/${uid}/districtFiles`;
+      const recordsPath = `units/${uid}/districtRecords`;
+      const targetRecs = districtRecords.filter((r) => r.sourceUnitCode === unitCode);
+      const targetFiles = districtFiles.filter((f) => f.unitCode === unitCode);
+
+      try {
+        for (let i = 0; i < targetRecs.length; i += 400) {
+          const batch = writeBatch(db);
+          for (const rec of targetRecs.slice(i, i + 400)) {
+            batch.delete(doc(db, recordsPath, rec.id));
+          }
+          await batch.commit();
+        }
+        for (let i = 0; i < targetFiles.length; i += 400) {
+          const batch = writeBatch(db);
+          for (const f of targetFiles.slice(i, i + 400)) {
+            batch.delete(doc(db, filesPath, f.id));
+          }
+          await batch.commit();
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, recordsPath);
+      }
+    },
+    [user, districtRecords, districtFiles]
+  );
+
+  const clearDistrictData = useCallback(async () => {
+    if (!user || (districtRecords.length === 0 && districtFiles.length === 0)) return;
+    const uid = user.uid;
+    const filesPath = `units/${uid}/districtFiles`;
+    const recordsPath = `units/${uid}/districtRecords`;
+
+    try {
+      for (let i = 0; i < districtRecords.length; i += 400) {
+        const batch = writeBatch(db);
+        for (const rec of districtRecords.slice(i, i + 400)) {
+          batch.delete(doc(db, recordsPath, rec.id));
+        }
+        await batch.commit();
+      }
+      for (let i = 0; i < districtFiles.length; i += 400) {
+        const batch = writeBatch(db);
+        for (const f of districtFiles.slice(i, i + 400)) {
+          batch.delete(doc(db, filesPath, f.id));
+        }
+        await batch.commit();
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, recordsPath);
+    }
+  }, [user, districtRecords, districtFiles]);
+
+  const loadSampleDistrictData = useCallback(async () => {
+    if (!user) return;
+    const sampleBatches = getSampleDistrictUnitBatches(unitProfile?.districtName || 'สสอ. เมือง');
+    for (const batchItem of sampleBatches) {
+      if (districtFiles.some((f) => f.fileHash === batchItem.fileHash)) continue;
+      const existingIds = districtRecords
+        .filter((r) => r.sourceUnitCode === batchItem.unitCode)
+        .map((r) => r.id);
+      const format: DistrictFileFormat = batchItem.fileName.endsWith('.json')
+        ? 'json'
+        : batchItem.fileName.endsWith('.csv')
+          ? 'csv'
+          : 'excel';
+      await importDistrictFile({
+        fileHash: batchItem.fileHash,
+        fileName: batchItem.fileName,
+        fileFormat: format,
+        fileSizeBytes: 18432,
+        unitCode: batchItem.unitCode,
+        unitName: batchItem.unitName,
+        districtName: batchItem.districtName,
+        recordsToImport: batchItem.records,
+        totalFileRecordCount: batchItem.records.length,
+        deleteExistingRecordIds: existingIds,
+        skippedRecordCount: 0,
+      });
+    }
+  }, [user, unitProfile, districtFiles, districtRecords, importDistrictFile]);
+
   return {
     user,
     authReady,
@@ -868,6 +1224,8 @@ export function useRphstData() {
     repTransactions,
     ssoSubmissions,
     apiKeys,
+    districtFiles,
+    districtRecords,
     apiSyncStatus,
     syncErrorMsg,
     syncApiGateway,
@@ -883,5 +1241,10 @@ export function useRphstData() {
     createApiKey,
     revokeApiKey,
     deleteApiKey,
+    importDistrictFile,
+    deleteDistrictFileBatch,
+    deleteDistrictUnit,
+    clearDistrictData,
+    loadSampleDistrictData,
   };
 }

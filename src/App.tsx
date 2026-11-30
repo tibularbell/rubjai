@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   BarChart3,
   BookOpen,
+  Building2,
   DatabaseBackup,
   FileText,
   KeyRound,
@@ -20,12 +21,13 @@ import { ManualModal } from './components/ManualModal';
 import { MonthlyDashboard } from './components/MonthlyDashboard';
 import { MonthlyReportDetailView } from './components/MonthlyReportDetailView';
 import { ReportGridView } from './components/ReportGridView';
+import { SsoDistrictOverviewView } from './components/SsoDistrictOverviewView';
 import { SsoSubmissionView } from './components/SsoSubmissionView';
 import { signInWithGoogle, signOutUser } from './firebase';
 import { useRphstData } from './hooks/useRphstData';
 import { getSampleRepTransactions, getSampleV3Rows } from './utils/excelV3';
 
-type ActiveTab = 'dashboard' | 'monthlyReport' | 'grid' | 'sso' | 'api';
+type ActiveTab = 'dashboard' | 'monthlyReport' | 'grid' | 'sso' | 'district' | 'api';
 
 function MainApp() {
   const {
@@ -37,6 +39,8 @@ function MainApp() {
     repTransactions,
     ssoSubmissions,
     apiKeys,
+    districtFiles,
+    districtRecords,
     apiSyncStatus,
     syncErrorMsg,
     syncApiGateway,
@@ -51,6 +55,11 @@ function MainApp() {
     createApiKey,
     revokeApiKey,
     deleteApiKey,
+    importDistrictFile,
+    deleteDistrictFileBatch,
+    deleteDistrictUnit,
+    clearDistrictData,
+    loadSampleDistrictData,
   } = useRphstData();
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
@@ -157,6 +166,12 @@ function MainApp() {
       label: 'ส่งข้อมูลให้ สสอ. & ตั้งค่า',
       shortLabel: 'ส่ง สสอ.',
       icon: <Send className="w-4 h-4" />,
+    },
+    {
+      id: 'district',
+      label: 'สสอ. ภาพรวมอำเภอ',
+      shortLabel: 'สสอ. อำเภอ',
+      icon: <Building2 className="w-4 h-4" />,
     },
     {
       id: 'api',
@@ -431,6 +446,20 @@ function MainApp() {
               onSubmitToSso={createSsoSubmission}
               onAcknowledge={acknowledgeSsoSubmission}
               onRestoreBackup={restoreFromJsonBackup}
+              onNotify={showToast}
+            />
+          )}
+
+          {activeTab === 'district' && (
+            <SsoDistrictOverviewView
+              unitProfile={unitProfile}
+              districtFiles={districtFiles}
+              districtRecords={districtRecords}
+              onImportDistrictFile={importDistrictFile}
+              onDeleteFileBatch={deleteDistrictFileBatch}
+              onDeleteUnit={deleteDistrictUnit}
+              onClearAllDistrict={clearDistrictData}
+              onLoadSampleDistrict={loadSampleDistrictData}
               onNotify={showToast}
             />
           )}
