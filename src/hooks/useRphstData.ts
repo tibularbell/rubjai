@@ -458,6 +458,8 @@ export function useRphstData() {
               id: d.id,
               ownerUid: String(v.ownerUid),
               unitId: String(v.unitId),
+              facilityCode: String(v.facilityCode || ''),
+              facilityName: String(v.facilityName || ''),
               repNo: String(v.repNo || ''),
               tranId: String(v.tranId || ''),
               fundName: String(v.fundName || 'Krungthai Digital Health'),
@@ -481,6 +483,8 @@ export function useRphstData() {
             };
           })
           .sort((a, b) => {
+            const fCmp = a.facilityCode.localeCompare(b.facilityCode);
+            if (fCmp !== 0) return fCmp;
             const mCmp = b.monthKey.localeCompare(a.monthKey);
             if (mCmp !== 0) return mCmp;
             const rCmp = b.repNo.localeCompare(a.repNo);
@@ -1290,6 +1294,14 @@ export function useRphstData() {
       const batchId = `dmis_${Date.now()}`;
 
       const normalizePayload = (r: DmisRepRecordInput) => {
+        const facilityCode =
+          sanitizeUnitCode(r.facilityCode) ||
+          sanitizeUnitCode(unitProfile?.unitCode || '') ||
+          '00000';
+        const facilityName =
+          (r.facilityName || '').trim().slice(0, SCHEMA_LIMITS.UNIT_NAME_MAX) ||
+          (facilityCode === unitProfile?.unitCode ? unitProfile.unitName : '') ||
+          `สถานบริการ ${facilityCode}`;
         const repNo = (r.repNo || 'DMIS_REP').trim().slice(0, 60);
         const tranId = (r.tranId || 'TX').trim().slice(0, 60);
         const claimItemType =
@@ -1298,6 +1310,8 @@ export function useRphstData() {
           ? r.monthKey
           : '2026-11';
         return {
+          facilityCode,
+          facilityName,
           repNo,
           tranId,
           fundName: (r.fundName || 'Krungthai Digital Health').trim().slice(0, 120),
@@ -1313,7 +1327,9 @@ export function useRphstData() {
           uncompensatedAmount: clampNum(r.uncompensatedAmount),
           claimStatus: (r.claimStatus || 'ชดเชย').trim().slice(0, 40),
           denyCodeNote: (r.denyCodeNote || '-').trim().slice(0, 300),
-          dedupKey: (r.dedupKey || buildDmisDedupKey(repNo, tranId, claimItemType)).slice(0, 260),
+          dedupKey: (
+            r.dedupKey || buildDmisDedupKey(repNo, tranId, claimItemType, facilityCode)
+          ).slice(0, 260),
           sourceFileName: (r.sourceFileName || 'dmis_import').trim().slice(0, 240),
           importBatchId: batchId,
         };
@@ -1354,7 +1370,7 @@ export function useRphstData() {
         handleFirestoreError(err, OperationType.WRITE, dmisPath);
       }
     },
-    [user]
+    [user, unitProfile]
   );
 
   const deleteDmisRecord = useCallback(
@@ -1391,6 +1407,30 @@ export function useRphstData() {
       }
     },
     [user, dmisRepRecords]
+  );
+
+  const deleteDmisByFacility = useCallback(
+    async (facilityCode: string) => {
+      if (!user) return;
+      const uid = user.uid;
+      const dmisPath = `units/${uid}/dmisRepRecords`;
+      const targets = dmisRepRecords.filter(
+        (r) => (r.facilityCode || unitProfile?.unitCode || 'UNASSIGNED') === facilityCode
+      );
+      if (targets.length === 0) return;
+      try {
+        for (let i = 0; i < targets.length; i += 400) {
+          const batch = writeBatch(db);
+          for (const rec of targets.slice(i, i + 400)) {
+            batch.delete(doc(db, dmisPath, rec.id));
+          }
+          await batch.commit();
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, dmisPath);
+      }
+    },
+    [user, dmisRepRecords, unitProfile]
   );
 
   const clearAllDmisRecords = useCallback(async () => {
@@ -1461,6 +1501,7 @@ export function useRphstData() {
     importDmisRecords,
     deleteDmisRecord,
     deleteDmisByRepNo,
+    deleteDmisByFacility,
     clearAllDmisRecords,
     loadSampleDmisData,
   };

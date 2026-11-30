@@ -623,6 +623,19 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "facilityCode": {
+          "type": "string",
+          "description": "Healthcare facility / HCODE identifier (รหัสสถานบริการ)",
+          "minLength": 1,
+          "maxLength": 20,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "facilityName": {
+          "type": "string",
+          "description": "Healthcare facility name (ชื่อสถานบริการ)",
+          "minLength": 1,
+          "maxLength": 200
+        },
         "repNo": {
           "type": "string",
           "description": "REP No. e.g. DKTP69111500066",
@@ -721,6 +734,8 @@
       "required": [
         "ownerUid",
         "unitId",
+        "facilityCode",
+        "facilityName",
         "repNo",
         "tranId",
         "fundName",

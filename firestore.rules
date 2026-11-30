@@ -329,14 +329,16 @@ service cloud.firestore {
 
     function isValidDmisRepRecord(data, unitId) {
       return data.keys().hasAll([
-          'ownerUid', 'unitId', 'repNo', 'tranId', 'fundName',
+          'ownerUid', 'unitId', 'facilityCode', 'facilityName',
+          'repNo', 'tranId', 'fundName',
           'pid', 'patientName', 'inscl', 'serviceDate', 'sendDate',
           'monthKey', 'claimItemType', 'claimedAmount', 'compensatedAmount',
           'uncompensatedAmount', 'claimStatus', 'denyCodeNote', 'dedupKey',
           'sourceFileName', 'importBatchId', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerUid', 'unitId', 'repNo', 'tranId', 'fundName',
+          'ownerUid', 'unitId', 'facilityCode', 'facilityName',
+          'repNo', 'tranId', 'fundName',
           'pid', 'patientName', 'inscl', 'serviceDate', 'sendDate',
           'monthKey', 'claimItemType', 'claimedAmount', 'compensatedAmount',
           'uncompensatedAmount', 'claimStatus', 'denyCodeNote', 'dedupKey',
@@ -346,6 +348,8 @@ service cloud.firestore {
         && data.ownerUid == request.auth.uid
         && data.unitId is string && data.unitId.size() >= 1 && data.unitId.size() <= 128
         && data.unitId == unitId
+        && data.facilityCode is string && data.facilityCode.size() >= 1 && data.facilityCode.size() <= 20 && data.facilityCode.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.facilityName is string && data.facilityName.size() >= 1 && data.facilityName.size() <= 200
         && data.repNo is string && data.repNo.size() >= 1 && data.repNo.size() <= 60
         && data.tranId is string && data.tranId.size() >= 1 && data.tranId.size() <= 60
         && data.fundName is string && data.fundName.size() <= 120
@@ -599,6 +603,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && isUnitOwner(unitId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
+            'facilityCode', 'facilityName',
             'repNo', 'tranId', 'fundName', 'pid', 'patientName', 'inscl',
             'serviceDate', 'sendDate', 'monthKey', 'claimItemType',
             'claimedAmount', 'compensatedAmount', 'uncompensatedAmount',

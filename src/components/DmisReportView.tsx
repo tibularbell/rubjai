@@ -1,7 +1,6 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  AlertTriangle,
-  CheckCircle2,
+  Building2,
   ChevronDown,
   ChevronRight,
   Download,
@@ -14,52 +13,84 @@ import {
   Table2,
   Trash2,
   Upload,
-  X,
 } from 'lucide-react';
 import {
   Bar,
   BarChart,
   CartesianGrid,
   Legend,
+  Line,
+  LineChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
 import {
+  computeDmisFacilitySummaries,
   computeDmisSummaryStats,
-  DmisDuplicatePolicy,
   DmisRepRecord,
   DmisRepRecordInput,
   formatMonthKeyThai,
   UnitProfile,
 } from '../types/report';
 import {
-  analyzeDmisDuplicates,
-  DmisDuplicateAnalysis,
+  downloadDmisExcelByFacility,
   downloadDmisReportCsv,
   downloadDmisReportExcel,
   downloadDmisTemplateExcel,
-  ParsedDmisFileResult,
-  parseDmisRepFile,
 } from '../utils/dmisImport';
+import { DmisImportModal, KnownFacilityOption } from './DmisImportModal';
 
 interface DmisReportViewProps {
   unitProfile: UnitProfile | null;
   records: DmisRepRecord[];
+  knownFacilities?: KnownFacilityOption[];
   onImportDmis: (params: {
     recordsToCreate: DmisRepRecordInput[];
     recordsToOverwrite: { existingId: string; data: DmisRepRecordInput }[];
   }) => Promise<void>;
   onDeleteRecord: (recordId: string) => Promise<void>;
   onDeleteByRepNo: (repNo: string) => Promise<void>;
+  onDeleteByFacility: (facilityCode: string) => Promise<void>;
   onClearAll: () => Promise<void>;
   onLoadSample: () => Promise<void>;
   onNotify?: (msg: string) => void;
 }
 
-type DmisViewMode = 'grouped' | 'flat' | 'summary';
+type DmisViewMode = 'facility' | 'grouped' | 'flat' | 'summary';
 type StatusFilter = 'ALL' | 'PAID' | 'DENIED' | 'PARTIAL';
+type DiseaseTrendChartMode = 'stacked' | 'line' | 'grouped';
+
+const DISEASE_SERIES_PALETTE = [
+  '#0f766e',
+  '#0369a1',
+  '#059669',
+  '#d97706',
+  '#4f46e5',
+  '#be123c',
+];
+const OTHER_DISEASE_COLOR = '#64748b';
+
+interface DiseaseChartSeriesMeta {
+  dataKey: string;
+  fullName: string;
+  shortLabel: string;
+  color: string;
+  totalCompensated: number;
+}
+
+interface DiseaseTooltipPayloadItem {
+  dataKey?: string | number;
+  value?: number | string;
+  color?: string;
+  payload?: {
+    monthLabel?: string;
+    totalCompensated?: number;
+    totalClaimed?: number;
+    itemCount?: number;
+  };
+}
 
 function fmtMoney(n: number): string {
   return n.toLocaleString('th-TH', {
@@ -93,59 +124,164 @@ function classifyStatusTone(r: {
   return 'paid';
 }
 
+const DiseaseMonthlyTooltip: React.FC<{
+  active?: boolean;
+  payload?: DiseaseTooltipPayloadItem[];
+  series: DiseaseChartSeriesMeta[];
+}> = ({ active, payload, series }) => {
+  if (!active || !payload || payload.length === 0) return null;
+  const meta = payload[0]?.payload;
+  const seriesByKey = new Map(series.map((s) => [s.dataKey, s]));
+  const totalComp = Number(meta?.totalCompensated ?? 0);
+
+  const items = payload
+    .map((entry) => {
+      const key = String(entry.dataKey ?? '');
+      const s = seriesByKey.get(key);
+      const val = Number(entry.value ?? 0);
+      return {
+        key,
+        name: s?.fullName || key,
+        color: s?.color || entry.color || '#0f766e',
+        val,
+      };
+    })
+    .filter((item) => item.val > 0)
+    .sort((a, b) => b.val - a.val);
+
+  return (
+    <div className="bg-white border border-slate-200 rounded-lg shadow-md p-3 text-xs max-w-xs space-y-2">
+      <div className="flex items-center justify-between gap-4 border-b border-slate-100 pb-1.5">
+        <span className="font-semibold text-slate-900">
+          {meta?.monthLabel || '-'}
+        </span>
+        <span className="text-[11px] text-slate-500 font-mono-nums">
+          {fmtInt(Number(meta?.itemCount ?? 0))} รายการ
+        </span>
+      </div>
+
+      {items.length === 0 ? (
+        <div className="text-slate-500">ไม่มียอดชดเชยในเดือนนี้</div>
+      ) : (
+        <div className="space-y-1.5">
+          {items.map((item) => {
+            const sharePct = totalComp > 0 ? (item.val / totalComp) * 100 : 0;
+            return (
+              <div key={item.key} className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-1.5 min-w-0">
+                  <span
+                    className="w-2.5 h-2.5 rounded-xs shrink-0 mt-0.5"
+                    style={{ backgroundColor: item.color }}
+                  />
+                  <span className="text-slate-700 leading-snug">{item.name}</span>
+                </div>
+                <div className="text-right font-mono-nums whitespace-nowrap shrink-0">
+                  <span className="font-semibold text-slate-900">
+                    ฿{fmtMoney(item.val)}
+                  </span>
+                  <span className="text-[10px] text-slate-400 ml-1">
+                    ({sharePct.toFixed(0)}%)
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="border-t border-slate-100 pt-1.5 flex items-center justify-between gap-3 font-mono-nums">
+        <span className="text-slate-500 font-sans">ยอดชดเชยรวม</span>
+        <span className="font-semibold text-emerald-700">฿{fmtMoney(totalComp)}</span>
+      </div>
+    </div>
+  );
+};
+
 export const DmisReportView: React.FC<DmisReportViewProps> = ({
   unitProfile,
   records,
+  knownFacilities = [],
   onImportDmis,
   onDeleteRecord,
   onDeleteByRepNo,
+  onDeleteByFacility,
   onClearAll,
   onLoadSample,
   onNotify,
 }) => {
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  const [viewMode, setViewMode] = useState<DmisViewMode>('grouped');
+  const [viewMode, setViewMode] = useState<DmisViewMode>('facility');
+  const [diseaseChartMode, setDiseaseChartMode] =
+    useState<DiseaseTrendChartMode>('stacked');
+  const [selectedFacility, setSelectedFacility] = useState<string>('ALL');
   const [selectedMonth, setSelectedMonth] = useState<string>('ALL');
   const [selectedRepNo, setSelectedRepNo] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [collapsedTransKeys, setCollapsedTransKeys] = useState<Record<string, boolean>>({});
 
-  // Import modal & duplicate check states
   const [importModalOpen, setImportModalOpen] = useState(false);
-  const [parsingFile, setParsingFile] = useState(false);
-  const [parsedResult, setParsedResult] = useState<ParsedDmisFileResult | null>(null);
-  const [duplicatePolicy, setDuplicatePolicy] =
-    useState<DmisDuplicatePolicy>('skip_duplicates');
-  const [importing, setImporting] = useState(false);
-  const [importError, setImportError] = useState<string | null>(null);
-
+  const [droppedFile, setDroppedFile] = useState<File | null>(null);
   const [loadingSample, setLoadingSample] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [confirmDeleteRep, setConfirmDeleteRep] = useState<string | null>(null);
+  const [confirmDeleteFacility, setConfirmDeleteFacility] = useState<string | null>(null);
 
-  // Filter options derived from stored records
+  const fallbackUnit = useMemo(
+    () =>
+      unitProfile
+        ? { unitCode: unitProfile.unitCode, unitName: unitProfile.unitName }
+        : undefined,
+    [unitProfile]
+  );
+
+  // Normalized records with legacy facility fallback
+  const normalizedRecords = useMemo(() => {
+    return records.map((r) => ({
+      ...r,
+      facilityCode: r.facilityCode || unitProfile?.unitCode || 'UNASSIGNED',
+      facilityName:
+        r.facilityName ||
+        (r.facilityCode
+          ? `สถานบริการ ${r.facilityCode}`
+          : unitProfile?.unitName || 'ไม่ระบุสถานบริการ'),
+    }));
+  }, [records, unitProfile]);
+
+  const availableFacilities = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const r of normalizedRecords) {
+      if (!map.has(r.facilityCode)) {
+        map.set(r.facilityCode, r.facilityName);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([code, name]) => ({ code, name }))
+      .sort((a, b) => a.code.localeCompare(b.code));
+  }, [normalizedRecords]);
+
   const availableMonths = useMemo(() => {
     const set = new Set<string>();
-    records.forEach((r) => {
+    normalizedRecords.forEach((r) => {
+      if (selectedFacility !== 'ALL' && r.facilityCode !== selectedFacility) return;
       if (r.monthKey) set.add(r.monthKey);
     });
     return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [records]);
+  }, [normalizedRecords, selectedFacility]);
 
   const availableRepNos = useMemo(() => {
     const set = new Set<string>();
-    records.forEach((r) => {
+    normalizedRecords.forEach((r) => {
+      if (selectedFacility !== 'ALL' && r.facilityCode !== selectedFacility) return;
       if (selectedMonth !== 'ALL' && r.monthKey !== selectedMonth) return;
       if (r.repNo) set.add(r.repNo);
     });
     return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [records, selectedMonth]);
+  }, [normalizedRecords, selectedFacility, selectedMonth]);
 
   const filteredRecords = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return records.filter((r) => {
+    return normalizedRecords.filter((r) => {
+      if (selectedFacility !== 'ALL' && r.facilityCode !== selectedFacility) return false;
       if (selectedMonth !== 'ALL' && r.monthKey !== selectedMonth) return false;
       if (selectedRepNo !== 'ALL' && r.repNo !== selectedRepNo) return false;
       if (statusFilter !== 'ALL') {
@@ -156,6 +292,8 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
       }
       if (q) {
         const haystack = [
+          r.facilityCode,
+          r.facilityName,
           r.repNo,
           r.tranId,
           r.fundName,
@@ -173,19 +311,32 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
       }
       return true;
     });
-  }, [records, selectedMonth, selectedRepNo, statusFilter, searchTerm]);
+  }, [
+    normalizedRecords,
+    selectedFacility,
+    selectedMonth,
+    selectedRepNo,
+    statusFilter,
+    searchTerm,
+  ]);
 
   const stats = useMemo(
     () => computeDmisSummaryStats(filteredRecords),
     [filteredRecords]
   );
 
-  // Group filtered rows by REP No. + Trans ID for the Krungthai Digital Health portal view
+  const facilitySummaries = useMemo(
+    () => computeDmisFacilitySummaries(filteredRecords, fallbackUnit),
+    [filteredRecords, fallbackUnit]
+  );
+
   const groupedTransactions = useMemo(() => {
     const map = new Map<
       string,
       {
         key: string;
+        facilityCode: string;
+        facilityName: string;
         repNo: string;
         tranId: string;
         fundName: string;
@@ -203,7 +354,7 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
     >();
 
     for (const r of filteredRecords) {
-      const groupKey = `${r.repNo}__${r.tranId}`;
+      const groupKey = `${r.facilityCode}__${r.repNo}__${r.tranId}`;
       const existing = map.get(groupKey);
       if (existing) {
         existing.items.push(r);
@@ -213,6 +364,8 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
       } else {
         map.set(groupKey, {
           key: groupKey,
+          facilityCode: r.facilityCode,
+          facilityName: r.facilityName,
           repNo: r.repNo,
           tranId: r.tranId,
           fundName: r.fundName || 'Krungthai Digital Health',
@@ -233,7 +386,6 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
     return Array.from(map.values());
   }, [filteredRecords]);
 
-  // Summary by Disease/Service Item Category
   const itemCategorySummaries = useMemo(() => {
     const map = new Map<
       string,
@@ -274,12 +426,13 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
     return Array.from(map.values()).sort((a, b) => b.claimedAmount - a.claimedAmount);
   }, [filteredRecords]);
 
-  // Summary by REP No.
   const repNoSummaries = useMemo(() => {
     const map = new Map<
       string,
       {
         repNo: string;
+        facilityCode: string;
+        facilityName: string;
         monthKey: string;
         fundName: string;
         sendDate: string;
@@ -292,8 +445,11 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
     >();
 
     for (const r of filteredRecords) {
-      const cur = map.get(r.repNo) ?? {
+      const compositeKey = `${r.facilityCode}__${r.repNo}`;
+      const cur = map.get(compositeKey) ?? {
         repNo: r.repNo,
+        facilityCode: r.facilityCode,
+        facilityName: r.facilityName,
         monthKey: r.monthKey,
         fundName: r.fundName || 'Krungthai Digital Health',
         sendDate: r.sendDate || '-',
@@ -308,12 +464,14 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
       cur.claimedAmount += r.claimedAmount || 0;
       cur.compensatedAmount += r.compensatedAmount || 0;
       cur.uncompensatedAmount += r.uncompensatedAmount || 0;
-      map.set(r.repNo, cur);
+      map.set(compositeKey, cur);
     }
 
     return Array.from(map.values())
       .map((item) => ({
         repNo: item.repNo,
+        facilityCode: item.facilityCode,
+        facilityName: item.facilityName,
         monthKey: item.monthKey,
         fundName: item.fundName,
         sendDate: item.sendDate,
@@ -323,90 +481,268 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
         compensatedAmount: item.compensatedAmount,
         uncompensatedAmount: item.uncompensatedAmount,
       }))
-      .sort((a, b) => b.repNo.localeCompare(a.repNo));
+      .sort((a, b) => {
+        const fCmp = a.facilityCode.localeCompare(b.facilityCode);
+        if (fCmp !== 0) return fCmp;
+        return b.repNo.localeCompare(a.repNo);
+      });
   }, [filteredRecords]);
 
-  // Duplicate analysis for staged import file
-  const duplicateAnalysis: DmisDuplicateAnalysis | null = useMemo(() => {
-    if (!parsedResult) return null;
-    return analyzeDmisDuplicates(parsedResult.rows, records);
-  }, [parsedResult, records]);
-
-  const handleFileSelected = async (file: File) => {
-    setImportError(null);
-    setParsingFile(true);
-    try {
-      const parsed = await parseDmisRepFile(file);
-      setParsedResult(parsed);
-      setDuplicatePolicy('skip_duplicates');
-      if (!importModalOpen) setImportModalOpen(true);
-    } catch (err) {
-      setImportError(
-        err instanceof Error ? err.message : 'ไม่สามารถอ่านไฟล์ DMIS ที่เลือกได้'
-      );
-    } finally {
-      setParsingFile(false);
+  // Monthly compensation trend grouped by disease / claim item type
+  const monthlyDiseaseChart = useMemo(() => {
+    const diseaseTotals = new Map<string, { compensated: number; claimed: number }>();
+    for (const r of filteredRecords) {
+      const disease = (r.claimItemType || 'ไม่ระบุประเภทโรค').trim() || 'ไม่ระบุประเภทโรค';
+      const cur = diseaseTotals.get(disease) ?? { compensated: 0, claimed: 0 };
+      cur.compensated += r.compensatedAmount || 0;
+      cur.claimed += r.claimedAmount || 0;
+      diseaseTotals.set(disease, cur);
     }
-  };
 
-  const handleConfirmImport = async () => {
-    if (!duplicateAnalysis) return;
-    setImportError(null);
-    setImporting(true);
-    try {
-      const recordsToCreate = duplicateAnalysis.rows
-        .filter((r) => r.status === 'new')
-        .map((r) => r.record);
+    const sortedDiseases = Array.from(diseaseTotals.entries()).sort((a, b) => {
+      const compDiff = b[1].compensated - a[1].compensated;
+      if (Math.abs(compDiff) > 0.001) return compDiff;
+      return b[1].claimed - a[1].claimed;
+    });
 
-      const recordsToOverwrite =
-        duplicatePolicy === 'overwrite_duplicates'
-          ? duplicateAnalysis.rows
-              .filter(
-                (r) => r.status === 'duplicate_existing' && r.matchedExistingId
-              )
-              .map((r) => ({
-                existingId: r.matchedExistingId!,
-                data: r.record,
-              }))
-          : [];
+    const MAX_SERIES = 6;
+    const hasOthers = sortedDiseases.length > MAX_SERIES;
+    const topDiseases = sortedDiseases.slice(0, MAX_SERIES).map(([name]) => name);
 
-      if (recordsToCreate.length === 0 && recordsToOverwrite.length === 0) {
-        setImportError('ไม่มีรายการใหม่หรือรายการที่จะบันทึกทับสำหรับนำเข้า');
-        setImporting(false);
-        return;
-      }
+    const series: DiseaseChartSeriesMeta[] = topDiseases.map((name, idx) => ({
+      dataKey: `d_${idx}`,
+      fullName: name,
+      shortLabel: name.length > 24 ? `${name.slice(0, 24)}…` : name,
+      color: DISEASE_SERIES_PALETTE[idx % DISEASE_SERIES_PALETTE.length],
+      totalCompensated: diseaseTotals.get(name)?.compensated ?? 0,
+    }));
 
-      await onImportDmis({ recordsToCreate, recordsToOverwrite });
-      const msgParts: string[] = [];
-      if (recordsToCreate.length > 0) {
-        msgParts.push(`เพิ่มใหม่ ${recordsToCreate.length} รายการ`);
-      }
-      if (recordsToOverwrite.length > 0) {
-        msgParts.push(`บันทึกทับรายการซ้ำ ${recordsToOverwrite.length} รายการ`);
-      }
-      onNotify?.(`นำเข้าข้อมูล DMIS สำเร็จ (${msgParts.join(', ')})`);
-      setParsedResult(null);
-      setImportModalOpen(false);
-    } catch (err) {
-      setImportError(
-        err instanceof Error ? err.message : 'เกิดข้อผิดพลาดขณะบันทึกข้อมูล DMIS'
-      );
-    } finally {
-      setImporting(false);
+    const diseaseToKey = new Map<string, string>();
+    topDiseases.forEach((name, idx) => diseaseToKey.set(name, `d_${idx}`));
+
+    if (hasOthers) {
+      const othersTotal = sortedDiseases
+        .slice(MAX_SERIES)
+        .reduce((sum, [, val]) => sum + val.compensated, 0);
+      series.push({
+        dataKey: 'd_other',
+        fullName: `ประเภทโรคอื่นๆ (${sortedDiseases.length - MAX_SERIES} ประเภท)`,
+        shortLabel: `อื่นๆ (${sortedDiseases.length - MAX_SERIES})`,
+        color: OTHER_DISEASE_COLOR,
+        totalCompensated: othersTotal,
+      });
     }
+
+    const monthBuckets = new Map<
+      string,
+      {
+        monthKey: string;
+        monthLabel: string;
+        totalCompensated: number;
+        totalClaimed: number;
+        itemCount: number;
+        values: Record<string, number>;
+      }
+    >();
+
+    for (const r of filteredRecords) {
+      const mk = r.monthKey || 'UNKNOWN';
+      const bucket = monthBuckets.get(mk) ?? {
+        monthKey: mk,
+        monthLabel: mk === 'UNKNOWN' ? 'ไม่ระบุเดือน' : formatMonthKeyThai(mk),
+        totalCompensated: 0,
+        totalClaimed: 0,
+        itemCount: 0,
+        values: Object.fromEntries(series.map((s) => [s.dataKey, 0])),
+      };
+
+      const disease = (r.claimItemType || 'ไม่ระบุประเภทโรค').trim() || 'ไม่ระบุประเภทโรค';
+      const key = diseaseToKey.get(disease) ?? (hasOthers ? 'd_other' : '');
+      const comp = r.compensatedAmount || 0;
+
+      if (key) {
+        bucket.values[key] = Number(((bucket.values[key] || 0) + comp).toFixed(2));
+      }
+      bucket.totalCompensated = Number((bucket.totalCompensated + comp).toFixed(2));
+      bucket.totalClaimed = Number((bucket.totalClaimed + (r.claimedAmount || 0)).toFixed(2));
+      bucket.itemCount += 1;
+      monthBuckets.set(mk, bucket);
+    }
+
+    const data = Array.from(monthBuckets.values())
+      .sort((a, b) => a.monthKey.localeCompare(b.monthKey))
+      .map((b) => ({
+        monthKey: b.monthKey,
+        monthLabel: b.monthLabel,
+        totalCompensated: b.totalCompensated,
+        totalClaimed: b.totalClaimed,
+        itemCount: b.itemCount,
+        ...b.values,
+      }));
+
+    return {
+      data,
+      series,
+      totalDiseaseCount: sortedDiseases.length,
+    };
+  }, [filteredRecords]);
+
+  const renderMonthlyDiseaseTrendCard = () => {
+    if (monthlyDiseaseChart.data.length === 0 || monthlyDiseaseChart.series.length === 0) {
+      return null;
+    }
+
+    return (
+      <div className="bg-white border border-slate-200 rounded-xl p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              แนวโน้มยอดชดเชย DMIS แยกตามประเภทโรคแบบรายเดือน
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              สรุปยอดชดเชยจริงที่ได้รับจากกองทุน Krungthai Digital Health (
+              <span className="font-mono-nums">{monthlyDiseaseChart.data.length}</span> เดือน ·{' '}
+              <span className="font-mono-nums">{monthlyDiseaseChart.totalDiseaseCount}</span>{' '}
+              ประเภทโรค)
+              {selectedMonth !== 'ALL' && (
+                <>
+                  {' · '}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMonth('ALL')}
+                    className="text-teal-700 font-medium hover:underline"
+                  >
+                    แสดงแนวโน้มทุกเดือน
+                  </button>
+                </>
+              )}
+            </p>
+          </div>
+
+          <div className="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-lg">
+            {(
+              [
+                { id: 'stacked', label: 'แท่งซ้อนรายเดือน' },
+                { id: 'line', label: 'กราฟเส้นแนวโน้ม' },
+                { id: 'grouped', label: 'เทียบรายโรค' },
+              ] as { id: DiseaseTrendChartMode; label: string }[]
+            ).map((mode) => (
+              <button
+                key={mode.id}
+                type="button"
+                onClick={() => setDiseaseChartMode(mode.id)}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  diseaseChartMode === mode.id
+                    ? 'bg-white text-teal-800 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {mode.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="h-72 w-full min-w-0">
+          <ResponsiveContainer width="100%" height="100%">
+            {diseaseChartMode === 'line' ? (
+              <LineChart
+                data={monthlyDiseaseChart.data}
+                margin={{ top: 10, right: 16, left: 4, bottom: 8 }}
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                <XAxis
+                  dataKey="monthLabel"
+                  tick={{ fontSize: 11, fill: '#475569' }}
+                  axisLine={{ stroke: '#cbd5e1' }}
+                  tickLine={false}
+                />
+                <YAxis
+                  tickFormatter={fmtAxisBaht}
+                  tick={{ fontSize: 11, fill: '#64748b' }}
+                  axisLine={false}
+                  tickLine={false}
+                  width={56}
+                />
+                <Tooltip
+                  content={<DiseaseMonthlyTooltip series={monthlyDiseaseChart.series} />}
+                />
+                <Legend wrapperStyle={{ fontSize: 11 }} />
+                {monthlyDiseaseChart.series.map((s) => (
+                  <Line
+                    key={s.dataKey}
+                    type="monotone"
+                    dataKey={s.dataKey}
+                    name={s.shortLabel}
+                    stroke={s.color}
+                    strokeWidth={2.5}
+                    dot={{ r: 4, fill: s.color, strokeWidth: 1.5, stroke: '#ffffff' }}
+                    activeDot={{ r: 6 }}
+                  />
+                ))}
+              </LineChart>
+            ) : (
+              <BarChart
+                data={monthlyDiseaseChart.data}
+                margin={{ top: 10, right: 16, left: 4, bottom: 8 }}
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                <XAxis
+                  dataKey="monthLabel"
+                  tick={{ fontSize: 11, fill: '#475569' }}
+                  axisLine={{ stroke: '#cbd5e1' }}
+                  tickLine={false}
+                />
+                <YAxis
+                  tickFormatter={fmtAxisBaht}
+                  tick={{ fontSize: 11, fill: '#64748b' }}
+                  axisLine={false}
+                  tickLine={false}
+                  width={56}
+                />
+                <Tooltip
+                  content={<DiseaseMonthlyTooltip series={monthlyDiseaseChart.series} />}
+                />
+                <Legend wrapperStyle={{ fontSize: 11 }} />
+                {monthlyDiseaseChart.series.map((s, idx) => (
+                  <Bar
+                    key={s.dataKey}
+                    dataKey={s.dataKey}
+                    name={s.shortLabel}
+                    stackId={diseaseChartMode === 'stacked' ? 'dmisDisease' : undefined}
+                    fill={s.color}
+                    maxBarSize={diseaseChartMode === 'stacked' ? 48 : 28}
+                    radius={
+                      diseaseChartMode === 'stacked'
+                        ? idx === monthlyDiseaseChart.series.length - 1
+                          ? [4, 4, 0, 0]
+                          : [0, 0, 0, 0]
+                        : [4, 4, 0, 0]
+                    }
+                  />
+                ))}
+              </BarChart>
+            )}
+          </ResponsiveContainer>
+        </div>
+      </div>
+    );
   };
 
   const handleLoadSampleClick = async () => {
     setLoadingSample(true);
     try {
       await onLoadSample();
-      onNotify?.('โหลดข้อมูลตัวอย่าง Seamless For DMIS (Krungthai Digital Health) เรียบร้อยแล้ว');
+      onNotify?.('โหลดข้อมูลตัวอย่าง Seamless For DMIS (แยกรายสถานบริการ 3 แห่ง) เรียบร้อยแล้ว');
     } finally {
       setLoadingSample(false);
     }
   };
 
-  const unitCode = unitProfile?.unitCode || '05447';
+  const exportTag =
+    selectedFacility !== 'ALL'
+      ? selectedFacility
+      : unitProfile?.unitCode || 'AllFacilities';
 
   return (
     <div className="space-y-6">
@@ -419,7 +755,7 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-1">
             <span>กองทุน Krungthai Digital Health platform</span>
             <span aria-hidden="true">·</span>
-            <span>รายงานรายละเอียดรายบุคคล (REP Individual)</span>
+            <span>รายงานรายละเอียดรายบุคคล (REP Individual) แยกรายสถานบริการ</span>
             <span aria-hidden="true">·</span>
             <span className="text-teal-700 font-medium">
               แยกฐานข้อมูลและยอดสรุปอิสระจาก V.3 5367
@@ -431,8 +767,7 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
           <button
             type="button"
             onClick={() => {
-              setParsedResult(null);
-              setImportError(null);
+              setDroppedFile(null);
               setImportModalOpen(true);
             }}
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap"
@@ -453,17 +788,19 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
           <button
             type="button"
             disabled={filteredRecords.length === 0}
-            onClick={() => downloadDmisReportExcel(filteredRecords, unitCode)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap"
+            onClick={() =>
+              downloadDmisExcelByFacility(filteredRecords, fallbackUnit, exportTag)
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap"
           >
-            <Download className="w-3.5 h-3.5 text-emerald-700" />
-            ส่งออก Excel
+            <Download className="w-3.5 h-3.5" />
+            ส่งออก Excel แยกรายสถานบริการ
           </button>
 
           <button
             type="button"
             disabled={filteredRecords.length === 0}
-            onClick={() => downloadDmisReportCsv(filteredRecords, unitCode)}
+            onClick={() => downloadDmisReportCsv(filteredRecords, exportTag)}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap"
           >
             <FileText className="w-3.5 h-3.5 text-slate-600" />
@@ -523,14 +860,15 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <div className="text-xs font-medium text-slate-500">
-            รายการขอเบิก &amp; Trans ID
+            สถานบริการ &amp; รายการขอเบิก
           </div>
           <div className="text-2xl font-bold text-slate-900 font-mono-nums mt-1">
-            {fmtInt(stats.itemCount)}{' '}
-            <span className="text-sm font-normal text-slate-500">รายการ</span>
+            {fmtInt(stats.uniqueFacilityCount)}{' '}
+            <span className="text-sm font-normal text-slate-500">สถานบริการ</span>
           </div>
           <div className="text-xs text-slate-500 font-mono-nums mt-1.5">
-            {fmtInt(stats.uniqueTransCount)} Trans ID · {fmtInt(stats.uniqueRepCount)} REP No.
+            {fmtInt(stats.itemCount)} รายการ · {fmtInt(stats.uniqueTransCount)} Trans ID ·{' '}
+            {fmtInt(stats.uniqueRepCount)} REP No.
           </div>
         </div>
 
@@ -574,7 +912,8 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
             e.preventDefault();
             const file = e.dataTransfer.files?.[0];
             if (file) {
-              handleFileSelected(file);
+              setDroppedFile(file);
+              setImportModalOpen(true);
             }
           }}
           className="bg-white border border-dashed border-slate-300 rounded-xl p-10 text-center"
@@ -585,15 +924,14 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
           </h2>
           <p className="text-xs text-slate-600 max-w-xl mx-auto leading-relaxed mb-5">
             นำเข้าไฟล์รายงานรายละเอียดรายบุคคล (REP Individual) จากกองทุน Krungthai Digital Health
-            platform รองรับทั้งไฟล์ Excel (.xlsx / .xls) และ CSV (.csv) ทุกโครงสร้าง
-            พร้อมระบบตรวจจับและป้องกันข้อมูลซ้ำตาม REP No. / Trans ID
+            platform รองรับทั้งไฟล์ Excel (.xlsx / .xls) และ CSV (.csv) พร้อมแยกรายการตามสถานบริการ
+            และตรวจจับรายการซ้ำตาม REP No. / Trans ID
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3">
             <button
               type="button"
               onClick={() => {
-                setParsedResult(null);
-                setImportError(null);
+                setDroppedFile(null);
                 setImportModalOpen(true);
               }}
               className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors"
@@ -608,14 +946,14 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
               className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg transition-colors"
             >
               <Sparkles className="w-4 h-4" />
-              ทดลองโหลดข้อมูลตัวอย่าง (DKTP69111500066)
+              ทดลองโหลดข้อมูลตัวอย่าง (แยกรายสถานบริการ)
             </button>
           </div>
         </div>
       ) : (
         <>
           {/* Filter & View Switcher Bar */}
-          <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+          <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col gap-3">
             <div className="flex flex-wrap items-center gap-2.5">
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -623,10 +961,29 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
                   type="text"
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  placeholder="ค้นหา REP No., Trans ID, PID, ชื่อ, รายการโรค..."
+                  placeholder="ค้นหา สถานบริการ, REP No., Trans ID, ชื่อ, รายการโรค..."
                   className="pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg w-64 focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
                 />
               </div>
+
+              <select
+                value={selectedFacility}
+                onChange={(e) => {
+                  setSelectedFacility(e.target.value);
+                  setSelectedRepNo('ALL');
+                }}
+                aria-label="กรองตามสถานบริการ"
+                className="px-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-white text-slate-700 font-medium focus:outline-none focus:border-teal-600"
+              >
+                <option value="ALL">
+                  ทุกสถานบริการ ({availableFacilities.length} แห่ง)
+                </option>
+                {availableFacilities.map((f) => (
+                  <option key={f.code} value={f.code}>
+                    {f.code} · {f.name}
+                  </option>
+                ))}
+              </select>
 
               <select
                 value={selectedMonth}
@@ -684,49 +1041,353 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
               </div>
             </div>
 
-            <div className="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-lg self-start xl:self-auto">
-              <button
-                type="button"
-                onClick={() => setViewMode('grouped')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                  viewMode === 'grouped'
-                    ? 'bg-white text-teal-800 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Layers className="w-3.5 h-3.5" />
-                รายบุคคล (จัดกลุ่ม Trans ID)
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('flat')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                  viewMode === 'flat'
-                    ? 'bg-white text-teal-800 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Table2 className="w-3.5 h-3.5" />
-                ตารางรายการทั้งหมด
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('summary')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                  viewMode === 'summary'
-                    ? 'bg-white text-teal-800 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <ListFilter className="w-3.5 h-3.5" />
-                สรุปตามโรคเฉพาะ &amp; REP
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              <div className="inline-flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('facility')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    viewMode === 'facility'
+                      ? 'bg-white text-teal-800 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Building2 className="w-3.5 h-3.5" />
+                  แยกรายสถานบริการ ({facilitySummaries.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('grouped')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    viewMode === 'grouped'
+                      ? 'bg-white text-teal-800 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  รายบุคคล (จัดกลุ่ม Trans ID)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('flat')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    viewMode === 'flat'
+                      ? 'bg-white text-teal-800 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Table2 className="w-3.5 h-3.5" />
+                  ตารางรายการทั้งหมด
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('summary')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    viewMode === 'summary'
+                      ? 'bg-white text-teal-800 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <ListFilter className="w-3.5 h-3.5" />
+                  สรุปตามโรคเฉพาะ &amp; REP
+                </button>
+              </div>
+
+              {selectedFacility !== 'ALL' && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedFacility('ALL')}
+                  className="text-xs font-medium text-teal-700 hover:underline"
+                >
+                  ล้างตัวกรองสถานบริการ (ดูทั้งหมด)
+                </button>
+              )}
             </div>
           </div>
 
           {filteredRecords.length === 0 ? (
             <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-xs text-slate-500">
               ไม่พบรายการที่ตรงกับเงื่อนไขการค้นหาหรือตัวกรองที่เลือก
+            </div>
+          ) : viewMode === 'facility' ? (
+            /* Facility Breakdown View (เปรียบเทียบ + แนวโน้มโรคตามเดือน + เจาะลึกรายสถานบริการ) */
+            <div className="space-y-6">
+              {facilitySummaries.length > 0 && (
+                <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+                  {renderMonthlyDiseaseTrendCard()}
+
+                  <div className="bg-white border border-slate-200 rounded-xl p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                      <div>
+                        <h2 className="text-sm font-semibold text-slate-900">
+                          กราฟเปรียบเทียบยอดเรียกเก็บและยอดชดเชย DMIS รายสถานบริการ
+                        </h2>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          ข้อมูลจากกองทุน Krungthai Digital Health platform แยกตามรหัสสถานบริการ
+                        </p>
+                      </div>
+                    </div>
+                    <div className="h-72 w-full min-w-0">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart
+                          data={facilitySummaries.map((f) => ({
+                            ...f,
+                            label: `${f.facilityCode} ${
+                              f.facilityName.length > 16
+                                ? `${f.facilityName.slice(0, 16)}…`
+                                : f.facilityName
+                            }`,
+                          }))}
+                          margin={{ top: 10, right: 16, left: 8, bottom: 16 }}
+                        >
+                          <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                          <XAxis
+                            dataKey="label"
+                            tick={{ fontSize: 11, fill: '#475569' }}
+                            interval={0}
+                          />
+                          <YAxis
+                            tickFormatter={fmtAxisBaht}
+                            tick={{ fontSize: 11, fill: '#475569' }}
+                            width={56}
+                          />
+                          <Tooltip
+                            formatter={(val, name) => [
+                              `฿${fmtMoney(Number(val ?? 0))}`,
+                              String(name ?? ''),
+                            ]}
+                          />
+                          <Legend wrapperStyle={{ fontSize: 12 }} />
+                          <Bar
+                            dataKey="totalClaimed"
+                            name="ยอดเรียกเก็บ"
+                            fill="#0b5c8a"
+                            radius={[4, 4, 0, 0]}
+                          />
+                          <Bar
+                            dataKey="totalCompensated"
+                            name="ยอดชดเชย"
+                            fill="#059669"
+                            radius={[4, 4, 0, 0]}
+                          />
+                          <Bar
+                            dataKey="totalUncompensated"
+                            name="ยอดไม่ชดเชย"
+                            fill="#dc2626"
+                            radius={[4, 4, 0, 0]}
+                          />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      ตารางสรุปข้อมูลการจ่ายชดเชยโรคเฉพาะ (DMIS) แยกรายสถานบริการ ({facilitySummaries.length} แห่ง)
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      คลิก &quot;ดูรายบุคคล&quot; เพื่อกรองดู Trans ID และรายการขอเบิกของสถานบริการนั้น หรือส่งออกเฉพาะหน่วยได้ทันที
+                    </p>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-[#0b5c8a] text-white">
+                        <th className="py-2.5 px-4 text-left font-semibold whitespace-nowrap">
+                          รหัสสถานบริการ
+                        </th>
+                        <th className="py-2.5 px-3 text-left font-semibold">
+                          ชื่อสถานบริการ
+                        </th>
+                        <th className="py-2.5 px-3 text-center font-semibold whitespace-nowrap">
+                          งวดล่าสุด
+                        </th>
+                        <th className="py-2.5 px-3 text-right font-semibold whitespace-nowrap">
+                          REP No.
+                        </th>
+                        <th className="py-2.5 px-3 text-right font-semibold whitespace-nowrap">
+                          Trans ID
+                        </th>
+                        <th className="py-2.5 px-3 text-right font-semibold whitespace-nowrap">
+                          รายการเบิก
+                        </th>
+                        <th className="py-2.5 px-3 text-right font-semibold whitespace-nowrap">
+                          ยอดเรียกเก็บ
+                        </th>
+                        <th className="py-2.5 px-3 text-right font-semibold whitespace-nowrap">
+                          ยอดชดเชย
+                        </th>
+                        <th className="py-2.5 px-3 text-right font-semibold whitespace-nowrap">
+                          ยอดไม่ชดเชย
+                        </th>
+                        <th className="py-2.5 px-3 text-right font-semibold whitespace-nowrap">
+                          อัตราชดเชย
+                        </th>
+                        <th className="py-2.5 px-4 text-center font-semibold whitespace-nowrap">
+                          จัดการ / ส่งออกรายแห่ง
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {facilitySummaries.map((fac) => {
+                        const facRecords = filteredRecords.filter(
+                          (r) => r.facilityCode === fac.facilityCode
+                        );
+                        return (
+                          <tr
+                            key={fac.facilityCode}
+                            className="border-b border-slate-100 hover:bg-slate-50"
+                          >
+                            <td className="py-2.5 px-4 font-mono-nums font-semibold text-teal-800 whitespace-nowrap">
+                              {fac.facilityCode}
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-900 font-medium">
+                              {fac.facilityName}
+                            </td>
+                            <td className="py-2.5 px-3 text-center font-mono-nums text-slate-600 whitespace-nowrap">
+                              {fac.latestMonthLabelTh}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono-nums">
+                              {fmtInt(fac.uniqueRepCount)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono-nums">
+                              {fmtInt(fac.uniqueTransCount)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono-nums">
+                              {fmtInt(fac.itemCount)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono-nums">
+                              ฿{fmtMoney(fac.totalClaimed)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono-nums font-semibold text-emerald-700">
+                              ฿{fmtMoney(fac.totalCompensated)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono-nums text-red-600">
+                              ฿{fmtMoney(fac.totalUncompensated)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono-nums font-semibold">
+                              <span
+                                className={
+                                  fac.compensationRatePct >= 85
+                                    ? 'text-emerald-700'
+                                    : fac.compensationRatePct >= 65
+                                      ? 'text-amber-700'
+                                      : 'text-red-600'
+                                }
+                              >
+                                {fac.compensationRatePct.toFixed(1)}%
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-4 text-center whitespace-nowrap">
+                              <div className="inline-flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedFacility(fac.facilityCode);
+                                    setViewMode('grouped');
+                                  }}
+                                  className="px-2.5 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 rounded transition-colors"
+                                >
+                                  ดูรายบุคคล
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    downloadDmisReportExcel(facRecords, fac.facilityCode)
+                                  }
+                                  title="ส่งออก Excel เฉพาะสถานบริการนี้"
+                                  className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded"
+                                >
+                                  Excel
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    downloadDmisReportCsv(facRecords, fac.facilityCode)
+                                  }
+                                  title="ส่งออก CSV เฉพาะสถานบริการนี้"
+                                  className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded"
+                                >
+                                  CSV
+                                </button>
+                                {confirmDeleteFacility === fac.facilityCode ? (
+                                  <span className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        await onDeleteByFacility(fac.facilityCode);
+                                        setConfirmDeleteFacility(null);
+                                        if (selectedFacility === fac.facilityCode) {
+                                          setSelectedFacility('ALL');
+                                        }
+                                        onNotify?.(
+                                          `ลบข้อมูล DMIS ของ ${fac.facilityCode} เรียบร้อยแล้ว`
+                                        );
+                                      }}
+                                      className="px-2 py-0.5 bg-red-600 text-white rounded text-[11px] font-medium"
+                                    >
+                                      ยืนยัน
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteFacility(null)}
+                                      className="text-[11px] text-slate-500 px-1"
+                                    >
+                                      ยกเลิก
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteFacility(fac.facilityCode)}
+                                    title="ลบข้อมูล DMIS ของสถานบริการนี้"
+                                    className="p-1 text-slate-400 hover:text-red-600 rounded"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    <tfoot className="bg-slate-100 font-semibold text-slate-900 border-t border-slate-200 font-mono-nums">
+                      <tr>
+                        <td className="py-2.5 px-4 font-sans" colSpan={3}>
+                          รวมทุกสถานบริการ ({facilitySummaries.length} แห่ง)
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          {fmtInt(stats.uniqueRepCount)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          {fmtInt(stats.uniqueTransCount)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right">{fmtInt(stats.itemCount)}</td>
+                        <td className="py-2.5 px-3 text-right">
+                          ฿{fmtMoney(stats.totalClaimed)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right text-emerald-700">
+                          ฿{fmtMoney(stats.totalCompensated)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right text-red-600">
+                          ฿{fmtMoney(stats.totalUncompensated)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          {stats.compensationRatePct.toFixed(1)}%
+                        </td>
+                        <td />
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </div>
             </div>
           ) : viewMode === 'grouped' ? (
             /* Grouped Trans ID View matching Krungthai Digital Health Portal Layout */
@@ -738,6 +1399,21 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
                     key={grp.key}
                     className="bg-white border border-slate-200 rounded-xl overflow-hidden"
                   >
+                    <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2">
+                        <Building2 className="w-3.5 h-3.5 text-teal-700" />
+                        <span className="font-mono-nums font-semibold text-teal-800">
+                          {grp.facilityCode}
+                        </span>
+                        <span className="font-medium text-slate-900">
+                          {grp.facilityName}
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-slate-500 font-mono-nums">
+                        {formatMonthKeyThai(grp.monthKey)} · {grp.items.length} รายการขอเบิก
+                      </span>
+                    </div>
+
                     {/* Patient / Trans ID Header Band */}
                     <div className="overflow-x-auto">
                       <table className="w-full border-collapse text-xs">
@@ -922,7 +1598,7 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
               <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
                 <span className="text-xs font-semibold text-slate-900">
                   ตารางรายละเอียดรายบุคคล REP Individual (ทั้งหมด {fmtInt(filteredRecords.length)}{' '}
-                  รายการ)
+                  รายการ · {fmtInt(facilitySummaries.length)} สถานบริการ)
                 </span>
                 <span className="text-xs text-slate-500 font-mono-nums">
                   ชดเชย ฿{fmtMoney(stats.totalCompensated)} / เรียกเก็บ ฿{fmtMoney(stats.totalClaimed)}
@@ -932,6 +1608,12 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
                 <table className="w-full border-collapse text-xs">
                   <thead>
                     <tr className="bg-[#0b5c8a] text-white">
+                      <th className="py-2.5 px-3 text-left font-semibold whitespace-nowrap">
+                        รหัส
+                      </th>
+                      <th className="py-2.5 px-3 text-left font-semibold whitespace-nowrap min-w-[180px]">
+                        ชื่อสถานบริการ
+                      </th>
                       <th className="py-2.5 px-3 text-left font-semibold whitespace-nowrap">
                         REP No.
                       </th>
@@ -985,6 +1667,12 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
                           key={r.id}
                           className="border-b border-slate-100 hover:bg-slate-50"
                         >
+                          <td className="py-2 px-3 font-mono-nums font-semibold text-teal-800 whitespace-nowrap">
+                            {r.facilityCode}
+                          </td>
+                          <td className="py-2 px-3 text-slate-800 whitespace-nowrap">
+                            {r.facilityName}
+                          </td>
                           <td className="py-2 px-3 font-mono-nums font-medium text-[#0b5c8a] whitespace-nowrap">
                             {r.repNo}
                           </td>
@@ -1056,56 +1744,61 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
             /* Summary Analytics View by Claim Item Type & REP No. */
             <div className="space-y-6">
               {itemCategorySummaries.length > 0 && (
-                <div className="bg-white border border-slate-200 rounded-xl p-5">
-                  <h2 className="text-sm font-semibold text-slate-900 mb-1">
-                    เปรียบเทียบยอดเรียกเก็บ vs ชดเชยจริงตามประเภทบริการโรคเฉพาะ
-                  </h2>
-                  <p className="text-xs text-slate-500 mb-4">
-                    แสดงเฉพาะรายการในระบบ Seamless For DMIS (Krungthai Digital Health)
-                  </p>
-                  <div className="h-72 w-full">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart
-                        data={itemCategorySummaries.slice(0, 8)}
-                        margin={{ top: 10, right: 16, left: 8, bottom: 16 }}
-                      >
-                        <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                        <XAxis
-                          dataKey="shortName"
-                          tick={{ fontSize: 11, fill: '#475569' }}
-                          interval={0}
-                        />
-                        <YAxis
-                          tickFormatter={fmtAxisBaht}
-                          tick={{ fontSize: 11, fill: '#475569' }}
-                        />
-                        <Tooltip
-                          formatter={(val, name) => [
-                            `฿${fmtMoney(Number(val ?? 0))}`,
-                            String(name ?? ''),
-                          ]}
-                        />
-                        <Legend wrapperStyle={{ fontSize: 12 }} />
-                        <Bar
-                          dataKey="claimedAmount"
-                          name="ยอดเรียกเก็บ"
-                          fill="#0b5c8a"
-                          radius={[4, 4, 0, 0]}
-                        />
-                        <Bar
-                          dataKey="compensatedAmount"
-                          name="ยอดชดเชย"
-                          fill="#059669"
-                          radius={[4, 4, 0, 0]}
-                        />
-                        <Bar
-                          dataKey="uncompensatedAmount"
-                          name="ยอดไม่ชดเชย"
-                          fill="#dc2626"
-                          radius={[4, 4, 0, 0]}
-                        />
-                      </BarChart>
-                    </ResponsiveContainer>
+                <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+                  {renderMonthlyDiseaseTrendCard()}
+
+                  <div className="bg-white border border-slate-200 rounded-xl p-5">
+                    <h2 className="text-sm font-semibold text-slate-900 mb-1">
+                      เปรียบเทียบยอดเรียกเก็บ vs ชดเชยจริงตามประเภทบริการโรคเฉพาะ
+                    </h2>
+                    <p className="text-xs text-slate-500 mb-4">
+                      แสดงเฉพาะรายการในระบบ Seamless For DMIS (Krungthai Digital Health)
+                    </p>
+                    <div className="h-72 w-full min-w-0">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart
+                          data={itemCategorySummaries.slice(0, 8)}
+                          margin={{ top: 10, right: 16, left: 8, bottom: 16 }}
+                        >
+                          <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                          <XAxis
+                            dataKey="shortName"
+                            tick={{ fontSize: 11, fill: '#475569' }}
+                            interval={0}
+                          />
+                          <YAxis
+                            tickFormatter={fmtAxisBaht}
+                            tick={{ fontSize: 11, fill: '#475569' }}
+                            width={56}
+                          />
+                          <Tooltip
+                            formatter={(val, name) => [
+                              `฿${fmtMoney(Number(val ?? 0))}`,
+                              String(name ?? ''),
+                            ]}
+                          />
+                          <Legend wrapperStyle={{ fontSize: 12 }} />
+                          <Bar
+                            dataKey="claimedAmount"
+                            name="ยอดเรียกเก็บ"
+                            fill="#0b5c8a"
+                            radius={[4, 4, 0, 0]}
+                          />
+                          <Bar
+                            dataKey="compensatedAmount"
+                            name="ยอดชดเชย"
+                            fill="#059669"
+                            radius={[4, 4, 0, 0]}
+                          />
+                          <Bar
+                            dataKey="uncompensatedAmount"
+                            name="ยอดไม่ชดเชย"
+                            fill="#dc2626"
+                            radius={[4, 4, 0, 0]}
+                          />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
                   </div>
                 </div>
               )}
@@ -1182,16 +1875,16 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
               <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
                 <div className="px-4 py-3 border-b border-slate-200 bg-slate-50">
                   <h3 className="text-sm font-semibold text-slate-900">
-                    สรุปรายงวดเอกสาร REP No. ({fmtInt(repNoSummaries.length)} งวด)
+                    สรุปรายงวดเอกสาร REP No. แยกตามสถานบริการ ({fmtInt(repNoSummaries.length)} รายการ)
                   </h3>
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full border-collapse text-xs">
                     <thead>
                       <tr className="bg-slate-100 text-slate-700 border-b border-slate-200">
-                        <th className="py-2.5 px-4 text-left font-semibold">REP No.</th>
+                        <th className="py-2.5 px-4 text-left font-semibold">สถานบริการ</th>
+                        <th className="py-2.5 px-3 text-left font-semibold">REP No.</th>
                         <th className="py-2.5 px-3 text-left font-semibold">เดือน</th>
-                        <th className="py-2.5 px-3 text-left font-semibold">กองทุน</th>
                         <th className="py-2.5 px-3 text-left font-semibold">วันส่งข้อมูล</th>
                         <th className="py-2.5 px-3 text-right font-semibold">Trans ID</th>
                         <th className="py-2.5 px-3 text-right font-semibold">รายการเบิก</th>
@@ -1204,16 +1897,21 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
                     <tbody>
                       {repNoSummaries.map((rep) => (
                         <tr
-                          key={rep.repNo}
+                          key={`${rep.facilityCode}_${rep.repNo}`}
                           className="border-b border-slate-100 hover:bg-slate-50"
                         >
-                          <td className="py-2.5 px-4 font-mono-nums font-semibold text-[#0b5c8a]">
+                          <td className="py-2.5 px-4 whitespace-nowrap">
+                            <span className="font-mono-nums font-semibold text-teal-800 mr-1.5">
+                              {rep.facilityCode}
+                            </span>
+                            <span className="text-slate-700">{rep.facilityName}</span>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono-nums font-semibold text-[#0b5c8a]">
                             {rep.repNo}
                           </td>
                           <td className="py-2.5 px-3 whitespace-nowrap">
                             {formatMonthKeyThai(rep.monthKey)}
                           </td>
-                          <td className="py-2.5 px-3">{rep.fundName}</td>
                           <td className="py-2.5 px-3 font-mono-nums">{rep.sendDate}</td>
                           <td className="py-2.5 px-3 text-right font-mono-nums">
                             {fmtInt(rep.transCount)}
@@ -1274,330 +1972,19 @@ export const DmisReportView: React.FC<DmisReportViewProps> = ({
         </>
       )}
 
-      {/* Import & Duplicate Inspection Modal */}
-      {importModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden shadow-xl">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-              <div>
-                <h2 className="text-base font-semibold text-slate-900">
-                  นำเข้าไฟล์ Seamless For DMIS · Krungthai Digital Health (REP Individual)
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  รองรับไฟล์ Excel (.xlsx / .xls) และ CSV (.csv) ทั้งแบบตารางแบน แบบจัดกลุ่มหัว-รายการย่อย และหลายชีต
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setImportModalOpen(false)}
-                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg"
-                aria-label="ปิดหน้าต่าง"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-6 overflow-y-auto space-y-5 flex-1">
-              {/* File Input Dropzone */}
-              <div
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const file = e.dataTransfer.files?.[0];
-                  if (file) handleFileSelected(file);
-                }}
-                className="border border-dashed border-slate-300 bg-slate-50/70 rounded-xl p-6 text-center"
-              >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".xlsx,.xls,.csv"
-                  className="hidden"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) handleFileSelected(file);
-                    e.target.value = '';
-                  }}
-                />
-                <Upload className="w-7 h-7 text-teal-700 mx-auto mb-2" />
-                <div className="text-sm font-medium text-slate-900 mb-1">
-                  {parsingFile
-                    ? 'กำลังอ่านและวิเคราะห์โครงสร้างไฟล์...'
-                    : parsedResult
-                      ? `ไฟล์ที่เลือก: ${parsedResult.fileName}`
-                      : 'ลากไฟล์มาวางที่นี่ หรือคลิกเพื่อเลือกไฟล์รายงาน DMIS'}
-                </div>
-                <div className="text-xs text-slate-500 mb-3">
-                  รองรับคอลัมน์ REP No., Trans ID, กองทุน, PID (PDPA), ชื่อ-สกุล (PDPA), สิทธิ, วันรับบริการ,
-                  วันส่งข้อมูล, รายการประเภทที่ขอเบิก, เรียกเก็บ, ชดเชย, ไม่ชดเชย, สถานะ, หมายเหตุ / DENY CODE
-                </div>
-                <div className="flex flex-wrap items-center justify-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={parsingFile}
-                    className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors"
-                  >
-                    เลือกไฟล์ .xlsx / .xls / .csv
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => downloadDmisTemplateExcel()}
-                    className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg"
-                  >
-                    ดาวน์โหลดไฟล์แม่แบบ (.xlsx)
-                  </button>
-                </div>
-              </div>
-
-              {importError && (
-                <div className="bg-red-50 border border-red-200 text-red-700 text-xs rounded-lg p-3 flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{importError}</span>
-                </div>
-              )}
-
-              {parsedResult && parsedResult.warnings.length > 0 && (
-                <div className="bg-amber-50 border border-amber-200 text-amber-800 text-xs rounded-lg p-3 space-y-1">
-                  {parsedResult.warnings.map((w, i) => (
-                    <div key={i} className="flex items-start gap-2">
-                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                      <span>{w}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {parsedResult && duplicateAnalysis && parsedResult.rows.length > 0 && (
-                <>
-                  {/* Duplicate Detection Banner & Policy Choice */}
-                  {(duplicateAnalysis.duplicateExistingCount > 0 ||
-                    duplicateAnalysis.duplicateInternalCount > 0) ? (
-                    <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 space-y-3">
-                      <div className="flex items-start gap-2.5">
-                        <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
-                        <div className="text-xs space-y-1">
-                          <div className="font-semibold text-amber-900 text-sm">
-                            แจ้งเตือน: ตรวจพบรายการที่มี REP No. / Trans ID ซ้ำกับข้อมูลในระบบ
-                          </div>
-                          <div className="text-amber-800">
-                            พบรายการซ้ำกับฐานข้อมูล{' '}
-                            <strong className="font-mono-nums">
-                              {duplicateAnalysis.duplicateExistingCount}
-                            </strong>{' '}
-                            รายการ · ซ้ำภายในไฟล์เดียวกัน{' '}
-                            <strong className="font-mono-nums">
-                              {duplicateAnalysis.duplicateInternalCount}
-                            </strong>{' '}
-                            รายการ · รายการใหม่{' '}
-                            <strong className="font-mono-nums">
-                              {duplicateAnalysis.newCount}
-                            </strong>{' '}
-                            รายการ
-                          </div>
-                          {duplicateAnalysis.overlappingRepNos.length > 0 && (
-                            <div className="text-amber-800 font-mono-nums">
-                              REP No. ที่พบซ้ำ: {duplicateAnalysis.overlappingRepNos.join(', ')}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-                        <label
-                          className={`flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer transition-colors ${
-                            duplicatePolicy === 'skip_duplicates'
-                              ? 'bg-white border-teal-600'
-                              : 'bg-white/70 border-amber-200 hover:bg-white'
-                          }`}
-                        >
-                          <input
-                            type="radio"
-                            name="dmisDupPolicy"
-                            checked={duplicatePolicy === 'skip_duplicates'}
-                            onChange={() => setDuplicatePolicy('skip_duplicates')}
-                            className="mt-0.5 accent-teal-700"
-                          />
-                          <div className="text-xs">
-                            <div className="font-semibold text-slate-900">
-                              ข้ามรายการซ้ำ (นำเข้าเฉพาะรายการใหม่ {duplicateAnalysis.newCount}{' '}
-                              รายการ)
-                            </div>
-                            <div className="text-slate-500 mt-0.5">
-                              คงข้อมูลเดิมที่มีในระบบไว้ ไม่บันทึกซ้ำซ้อน
-                            </div>
-                          </div>
-                        </label>
-
-                        <label
-                          className={`flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer transition-colors ${
-                            duplicatePolicy === 'overwrite_duplicates'
-                              ? 'bg-white border-teal-600'
-                              : 'bg-white/70 border-amber-200 hover:bg-white'
-                          }`}
-                        >
-                          <input
-                            type="radio"
-                            name="dmisDupPolicy"
-                            checked={duplicatePolicy === 'overwrite_duplicates'}
-                            onChange={() => setDuplicatePolicy('overwrite_duplicates')}
-                            className="mt-0.5 accent-teal-700"
-                          />
-                          <div className="text-xs">
-                            <div className="font-semibold text-slate-900">
-                              บันทึกทับเฉพาะรายการซ้ำ (อัปเดต{' '}
-                              {duplicateAnalysis.duplicateExistingCount} รายการ + เพิ่มใหม่{' '}
-                              {duplicateAnalysis.newCount} รายการ)
-                            </div>
-                            <div className="text-slate-500 mt-0.5">
-                              ใช้เมื่อมีไฟล์ปรับปรุงผลการจ่ายชดเชยล่าสุดจาก Krungthai Digital Health
-                            </div>
-                          </div>
-                        </label>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 flex items-center gap-2.5 text-xs text-emerald-800">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-                      <span>
-                        ตรวจสอบแล้วไม่พบข้อมูลซ้ำในฐานข้อมูล พร้อมนำเข้าทั้งหมด{' '}
-                        <strong className="font-mono-nums">{duplicateAnalysis.newCount}</strong>{' '}
-                        รายการ (รูปแบบที่ตรวจพบ:{' '}
-                        {parsedResult.detectedLayout === 'FLAT_TABLE'
-                          ? 'ตารางรายการเดี่ยว'
-                          : parsedResult.detectedLayout === 'GROUPED_PARENT_CHILD'
-                            ? 'จัดกลุ่ม Trans ID และรายการย่อย'
-                            : `หลายชีต (${parsedResult.sheetNamesProcessed.join(', ')})`}
-                        )
-                      </span>
-                    </div>
-                  )}
-
-                  {/* Preview Table */}
-                  <div className="border border-slate-200 rounded-xl overflow-hidden">
-                    <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs">
-                      <span className="font-semibold text-slate-800">
-                        ตัวอย่างข้อมูลที่อ่านได้ ({duplicateAnalysis.rows.length} รายการ)
-                      </span>
-                      <span className="text-slate-500">
-                        แสดงสูงสุด 100 แถวแรกสำหรับการตรวจสอบ
-                      </span>
-                    </div>
-                    <div className="overflow-x-auto max-h-72">
-                      <table className="w-full border-collapse text-xs">
-                        <thead className="sticky top-0 bg-slate-100 text-slate-700 border-b border-slate-200">
-                          <tr>
-                            <th className="py-2 px-3 text-left font-semibold whitespace-nowrap">
-                              สถานะนำเข้า
-                            </th>
-                            <th className="py-2 px-3 text-left font-semibold whitespace-nowrap">
-                              REP No.
-                            </th>
-                            <th className="py-2 px-3 text-left font-semibold whitespace-nowrap">
-                              Trans ID
-                            </th>
-                            <th className="py-2 px-3 text-left font-semibold whitespace-nowrap">
-                              ชื่อ-สกุล (PDPA)
-                            </th>
-                            <th className="py-2 px-3 text-left font-semibold">
-                              รายการประเภทที่ขอเบิก
-                            </th>
-                            <th className="py-2 px-3 text-right font-semibold whitespace-nowrap">
-                              เรียกเก็บ
-                            </th>
-                            <th className="py-2 px-3 text-right font-semibold whitespace-nowrap">
-                              ชดเชย
-                            </th>
-                            <th className="py-2 px-3 text-center font-semibold whitespace-nowrap">
-                              สถานะ
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {duplicateAnalysis.rows.slice(0, 100).map((row) => (
-                            <tr
-                              key={row.rowIndex}
-                              className={`border-b border-slate-100 ${
-                                row.status !== 'new' ? 'bg-amber-50/40' : ''
-                              }`}
-                            >
-                              <td className="py-2 px-3 whitespace-nowrap">
-                                {row.status === 'new' ? (
-                                  <span className="text-emerald-700 font-medium">ใหม่</span>
-                                ) : row.status === 'duplicate_existing' ? (
-                                  <span className="text-amber-700 font-semibold">
-                                    {duplicatePolicy === 'overwrite_duplicates'
-                                      ? 'ซ้ำ · จะบันทึกทับ'
-                                      : 'ซ้ำ · ข้าม'}
-                                  </span>
-                                ) : (
-                                  <span className="text-red-600 font-medium">ซ้ำในไฟล์ · ข้าม</span>
-                                )}
-                              </td>
-                              <td className="py-2 px-3 font-mono-nums whitespace-nowrap">
-                                {row.record.repNo}
-                              </td>
-                              <td className="py-2 px-3 font-mono-nums whitespace-nowrap">
-                                {row.record.tranId}
-                              </td>
-                              <td className="py-2 px-3 whitespace-nowrap">
-                                {row.record.patientName || '-'}
-                              </td>
-                              <td className="py-2 px-3">{row.record.claimItemType}</td>
-                              <td className="py-2 px-3 text-right font-mono-nums">
-                                {fmtMoney(row.record.claimedAmount)}
-                              </td>
-                              <td className="py-2 px-3 text-right font-mono-nums text-emerald-700 font-medium">
-                                {fmtMoney(row.record.compensatedAmount)}
-                              </td>
-                              <td className="py-2 px-3 text-center whitespace-nowrap">
-                                {row.record.claimStatus}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                </>
-              )}
-            </div>
-
-            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
-              <div className="text-xs text-slate-500">
-                {duplicateAnalysis
-                  ? duplicatePolicy === 'overwrite_duplicates'
-                    ? `จะนำเข้าใหม่ ${duplicateAnalysis.newCount} รายการ และบันทึกทับ ${duplicateAnalysis.duplicateExistingCount} รายการ`
-                    : `จะนำเข้าใหม่ ${duplicateAnalysis.newCount} รายการ (ข้ามรายการซ้ำ ${duplicateAnalysis.duplicateExistingCount + duplicateAnalysis.duplicateInternalCount} รายการ)`
-                  : 'กรุณาเลือกไฟล์ .xlsx, .xls หรือ .csv เพื่อตรวจสอบข้อมูลก่อนบันทึก'}
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setImportModalOpen(false)}
-                  className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg"
-                >
-                  ยกเลิก
-                </button>
-                <button
-                  type="button"
-                  disabled={
-                    importing ||
-                    !duplicateAnalysis ||
-                    (duplicateAnalysis.newCount === 0 &&
-                      (duplicatePolicy === 'skip_duplicates' ||
-                        duplicateAnalysis.duplicateExistingCount === 0))
-                  }
-                  onClick={handleConfirmImport}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-40 rounded-lg transition-colors"
-                >
-                  {importing ? 'กำลังบันทึก...' : 'ยืนยันนำเข้าข้อมูล DMIS'}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      <DmisImportModal
+        open={importModalOpen}
+        onClose={() => {
+          setImportModalOpen(false);
+          setDroppedFile(null);
+        }}
+        unitProfile={unitProfile}
+        existingRecords={records}
+        knownFacilities={knownFacilities}
+        initialFile={droppedFile}
+        onImportDmis={onImportDmis}
+        onNotify={onNotify}
+      />
     </div>
   );
 };

@@ -7,6 +7,7 @@ import {
   Download,
   FileCheck2,
   FileSpreadsheet,
+  HeartPulse,
   Search,
   Trash2,
   Upload,
@@ -33,6 +34,8 @@ import {
   DistrictClaimRecord,
   DistrictFileFormat,
   DistrictImportFile,
+  DmisRepRecord,
+  DmisRepRecordInput,
   formatMonthKeyThai,
   SCHEMA_LIMITS,
   UnitProfile,
@@ -47,11 +50,14 @@ import {
   parseDistrictReportFile,
   sanitizeUnitCode,
 } from '../utils/districtImport';
+import { KnownFacilityOption } from './DmisImportModal';
+import { DmisReportView } from './DmisReportView';
 
 interface SsoDistrictOverviewViewProps {
   unitProfile: UnitProfile | null;
   districtFiles: DistrictImportFile[];
   districtRecords: DistrictClaimRecord[];
+  dmisRepRecords: DmisRepRecord[];
   onImportDistrictFile: (params: {
     fileHash: string;
     fileName: string;
@@ -69,6 +75,15 @@ interface SsoDistrictOverviewViewProps {
   onDeleteUnit: (unitCode: string) => Promise<void>;
   onClearAllDistrict: () => Promise<void>;
   onLoadSampleDistrict: () => Promise<void>;
+  onImportDmis: (params: {
+    recordsToCreate: DmisRepRecordInput[];
+    recordsToOverwrite: { existingId: string; data: DmisRepRecordInput }[];
+  }) => Promise<void>;
+  onDeleteDmisRecord: (recordId: string) => Promise<void>;
+  onDeleteDmisByRepNo: (repNo: string) => Promise<void>;
+  onDeleteDmisByFacility: (facilityCode: string) => Promise<void>;
+  onClearAllDmis: () => Promise<void>;
+  onLoadSampleDmis: () => Promise<void>;
   onNotify?: (msg: string) => void;
 }
 
@@ -106,14 +121,22 @@ export const SsoDistrictOverviewView: React.FC<SsoDistrictOverviewViewProps> = (
   unitProfile,
   districtFiles,
   districtRecords,
+  dmisRepRecords,
   onImportDistrictFile,
   onDeleteFileBatch,
   onDeleteUnit,
   onClearAllDistrict,
   onLoadSampleDistrict,
+  onImportDmis,
+  onDeleteDmisRecord,
+  onDeleteDmisByRepNo,
+  onDeleteDmisByFacility,
+  onClearAllDmis,
+  onLoadSampleDmis,
   onNotify,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [districtWorkspace, setDistrictWorkspace] = useState<'v3' | 'dmis'>('v3');
   const [stagedFiles, setStagedFiles] = useState<StagedDistrictFile[]>([]);
   const [parseErrors, setParseErrors] = useState<string[]>([]);
   const [importing, setImporting] = useState(false);
@@ -127,6 +150,49 @@ export const SsoDistrictOverviewView: React.FC<SsoDistrictOverviewViewProps> = (
   const [confirmDeleteFileId, setConfirmDeleteFileId] = useState<string | null>(null);
 
   const districtLabel = unitProfile?.districtName || 'สสอ. (ภาพรวมระดับอำเภอ)';
+
+  const knownFacilities = useMemo<KnownFacilityOption[]>(() => {
+    const map = new Map<string, KnownFacilityOption>();
+    if (unitProfile?.unitCode) {
+      map.set(unitProfile.unitCode, {
+        code: unitProfile.unitCode,
+        name: unitProfile.unitName || `รพ.สต. ${unitProfile.unitCode}`,
+      });
+    }
+    for (const f of districtFiles) {
+      if (f.unitCode && !map.has(f.unitCode)) {
+        map.set(f.unitCode, {
+          code: f.unitCode,
+          name: f.unitName || `รพ.สต. ${f.unitCode}`,
+        });
+      }
+    }
+    for (const r of districtRecords) {
+      if (r.sourceUnitCode && !map.has(r.sourceUnitCode)) {
+        map.set(r.sourceUnitCode, {
+          code: r.sourceUnitCode,
+          name: r.sourceUnitName || `รพ.สต. ${r.sourceUnitCode}`,
+        });
+      }
+    }
+    for (const d of dmisRepRecords) {
+      if (d.facilityCode && !map.has(d.facilityCode)) {
+        map.set(d.facilityCode, {
+          code: d.facilityCode,
+          name: d.facilityName || `รพ.สต. ${d.facilityCode}`,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.code.localeCompare(b.code));
+  }, [unitProfile, districtFiles, districtRecords, dmisRepRecords]);
+
+  const dmisFacilityCount = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of dmisRepRecords) {
+      set.add(r.facilityCode || unitProfile?.unitCode || 'UNSPECIFIED');
+    }
+    return set.size;
+  }, [dmisRepRecords, unitProfile?.unitCode]);
 
   // Analyze staged files for exact SHA-256 duplicates & period overlaps
   const stagedAnalyses = useMemo(() => {
@@ -368,8 +434,57 @@ export const SsoDistrictOverviewView: React.FC<SsoDistrictOverviewViewProps> = (
 
   return (
     <div className="space-y-6">
-      {/* Header & Top Actions */}
-      <div className="flex flex-wrap items-start justify-between gap-4 bg-white border border-slate-200 rounded-xl p-6">
+      {/* District Workspace Switcher: V.3 5367 vs Seamless For DMIS (strictly isolated) */}
+      <div className="bg-white border border-slate-200 rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2 p-1 bg-slate-100 border border-slate-200 rounded-lg">
+          <button
+            type="button"
+            onClick={() => setDistrictWorkspace('v3')}
+            className={`inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              districtWorkspace === 'v3'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Building2 className="w-3.5 h-3.5 text-teal-700" />
+            ภาพรวม V.3 5367 ({unitSummaries.length} รพ.สต.)
+          </button>
+          <button
+            type="button"
+            onClick={() => setDistrictWorkspace('dmis')}
+            className={`inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              districtWorkspace === 'dmis'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <HeartPulse className="w-3.5 h-3.5 text-teal-700" />
+            โรคเฉพาะ DMIS / KTB แยกรายสถานบริการ ({dmisFacilityCount} แห่ง · {dmisRepRecords.length} รายการ)
+          </button>
+        </div>
+
+        <span className="text-xs text-slate-500">
+          ยอดรวม V.3 5367 และ Seamless For DMIS แยกฐานข้อมูลอิสระต่อกัน
+        </span>
+      </div>
+
+      {districtWorkspace === 'dmis' ? (
+        <DmisReportView
+          unitProfile={unitProfile}
+          records={dmisRepRecords}
+          knownFacilities={knownFacilities}
+          onImportDmis={onImportDmis}
+          onDeleteRecord={onDeleteDmisRecord}
+          onDeleteByRepNo={onDeleteDmisByRepNo}
+          onDeleteByFacility={onDeleteDmisByFacility}
+          onClearAll={onClearAllDmis}
+          onLoadSample={onLoadSampleDmis}
+          onNotify={onNotify}
+        />
+      ) : (
+        <>
+          {/* Header & Top Actions */}
+          <div className="flex flex-wrap items-start justify-between gap-4 bg-white border border-slate-200 rounded-xl p-6">
         <div>
           <div className="flex items-center gap-2">
             <Building2 className="w-5 h-5 text-teal-700 shrink-0" />
@@ -1314,6 +1429,8 @@ export const SsoDistrictOverviewView: React.FC<SsoDistrictOverviewViewProps> = (
               </table>
             </div>
           </div>
+        </>
+      )}
         </>
       )}
     </div>

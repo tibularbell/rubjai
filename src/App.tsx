@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   BarChart3,
   BookOpen,
@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { ApiConsoleView } from './components/ApiConsoleView';
+import { KnownFacilityOption } from './components/DmisImportModal';
 import { DmisReportView } from './components/DmisReportView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ImportModal } from './components/ImportModal';
@@ -66,6 +67,7 @@ function MainApp() {
     importDmisRecords,
     deleteDmisRecord,
     deleteDmisByRepNo,
+    deleteDmisByFacility,
     clearAllDmisRecords,
     loadSampleDmisData,
   } = useRphstData();
@@ -81,6 +83,41 @@ function MainApp() {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(null), 3200);
   };
+
+  const knownFacilities = useMemo<KnownFacilityOption[]>(() => {
+    const map = new Map<string, KnownFacilityOption>();
+    if (unitProfile?.unitCode) {
+      map.set(unitProfile.unitCode, {
+        code: unitProfile.unitCode,
+        name: unitProfile.unitName || `รพ.สต. ${unitProfile.unitCode}`,
+      });
+    }
+    for (const f of districtFiles) {
+      if (f.unitCode && !map.has(f.unitCode)) {
+        map.set(f.unitCode, {
+          code: f.unitCode,
+          name: f.unitName || `รพ.สต. ${f.unitCode}`,
+        });
+      }
+    }
+    for (const r of districtRecords) {
+      if (r.sourceUnitCode && !map.has(r.sourceUnitCode)) {
+        map.set(r.sourceUnitCode, {
+          code: r.sourceUnitCode,
+          name: r.sourceUnitName || `รพ.สต. ${r.sourceUnitCode}`,
+        });
+      }
+    }
+    for (const d of dmisRepRecords) {
+      if (d.facilityCode && !map.has(d.facilityCode)) {
+        map.set(d.facilityCode, {
+          code: d.facilityCode,
+          name: d.facilityName || `รพ.สต. ${d.facilityCode}`,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.code.localeCompare(b.code));
+  }, [unitProfile, districtFiles, districtRecords, dmisRepRecords]);
 
   const handleGoogleSignIn = async () => {
     setAuthError(null);
@@ -454,12 +491,14 @@ function MainApp() {
             <DmisReportView
               unitProfile={unitProfile}
               records={dmisRepRecords}
+              knownFacilities={knownFacilities}
               onImportDmis={importDmisRecords}
               onDeleteRecord={async (id) => {
                 await deleteDmisRecord(id);
                 showToast('ลบรายการ DMIS เรียบร้อยแล้ว');
               }}
               onDeleteByRepNo={deleteDmisByRepNo}
+              onDeleteByFacility={deleteDmisByFacility}
               onClearAll={clearAllDmisRecords}
               onLoadSample={loadSampleDmisData}
               onNotify={showToast}
@@ -485,11 +524,21 @@ function MainApp() {
               unitProfile={unitProfile}
               districtFiles={districtFiles}
               districtRecords={districtRecords}
+              dmisRepRecords={dmisRepRecords}
               onImportDistrictFile={importDistrictFile}
               onDeleteFileBatch={deleteDistrictFileBatch}
               onDeleteUnit={deleteDistrictUnit}
               onClearAllDistrict={clearDistrictData}
               onLoadSampleDistrict={loadSampleDistrictData}
+              onImportDmis={importDmisRecords}
+              onDeleteDmisRecord={async (id) => {
+                await deleteDmisRecord(id);
+                showToast('ลบรายการ DMIS เรียบร้อยแล้ว');
+              }}
+              onDeleteDmisByRepNo={deleteDmisByRepNo}
+              onDeleteDmisByFacility={deleteDmisByFacility}
+              onClearAllDmis={clearAllDmisRecords}
+              onLoadSampleDmis={loadSampleDmisData}
               onNotify={showToast}
             />
           )}

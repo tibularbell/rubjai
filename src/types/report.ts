@@ -646,6 +646,8 @@ export function computeDistrictUnitSummaries(
 export type DmisDuplicatePolicy = 'skip_duplicates' | 'overwrite_duplicates';
 
 export interface DmisRepRecordInput {
+  facilityCode: string;
+  facilityName: string;
   repNo: string;
   tranId: string;
   fundName: string;
@@ -676,6 +678,7 @@ export interface DmisRepRecord extends DmisRepRecordInput {
 
 export interface DmisSummaryStats {
   itemCount: number;
+  uniqueFacilityCount: number;
   uniqueTransCount: number;
   uniqueRepCount: number;
   uniquePatientCount: number;
@@ -687,7 +690,15 @@ export interface DmisSummaryStats {
   compensationRatePct: number;
 }
 
+export interface DmisFacilitySummary extends DmisSummaryStats {
+  facilityCode: string;
+  facilityName: string;
+  latestMonthKey: string;
+  latestMonthLabelTh: string;
+}
+
 export function computeDmisSummaryStats(records: DmisRepRecord[]): DmisSummaryStats {
+  const facilitySet = new Set<string>();
   const tranSet = new Set<string>();
   const repSet = new Set<string>();
   const pidSet = new Set<string>();
@@ -698,6 +709,7 @@ export function computeDmisSummaryStats(records: DmisRepRecord[]): DmisSummarySt
   let uncompensatedItemCount = 0;
 
   for (const r of records) {
+    facilitySet.add(r.facilityCode || 'UNKNOWN');
     if (r.tranId) tranSet.add(r.tranId);
     if (r.repNo) repSet.add(r.repNo);
     if (r.pid) pidSet.add(r.pid);
@@ -715,6 +727,7 @@ export function computeDmisSummaryStats(records: DmisRepRecord[]): DmisSummarySt
 
   return {
     itemCount: records.length,
+    uniqueFacilityCount: facilitySet.size,
     uniqueTransCount: tranSet.size,
     uniqueRepCount: repSet.size,
     uniquePatientCount: pidSet.size,
@@ -726,4 +739,44 @@ export function computeDmisSummaryStats(records: DmisRepRecord[]): DmisSummarySt
     compensationRatePct:
       totalClaimed > 0 ? Math.min(100, (totalCompensated / totalClaimed) * 100) : 0,
   };
+}
+
+export function computeDmisFacilitySummaries(
+  records: DmisRepRecord[],
+  fallbackUnit?: { unitCode: string; unitName: string }
+): DmisFacilitySummary[] {
+  const byFac = new Map<string, DmisRepRecord[]>();
+  const nameMap = new Map<string, string>();
+
+  for (const r of records) {
+    const code = (r.facilityCode || fallbackUnit?.unitCode || 'UNASSIGNED').trim();
+    const list = byFac.get(code) ?? [];
+    list.push(r);
+    byFac.set(code, list);
+    if (!nameMap.has(code)) {
+      const name =
+        (r.facilityName || '').trim() ||
+        (code === fallbackUnit?.unitCode ? fallbackUnit.unitName : '') ||
+        `สถานบริการ ${code}`;
+      nameMap.set(code, name);
+    }
+  }
+
+  const results: DmisFacilitySummary[] = [];
+  for (const [facilityCode, items] of byFac.entries()) {
+    const stats = computeDmisSummaryStats(items);
+    const months = Array.from(new Set(items.map((i) => i.monthKey).filter(Boolean))).sort((a, b) =>
+      b.localeCompare(a)
+    );
+    const latestMonthKey = months[0] || '';
+    results.push({
+      facilityCode,
+      facilityName: nameMap.get(facilityCode) || `สถานบริการ ${facilityCode}`,
+      latestMonthKey,
+      latestMonthLabelTh: latestMonthKey ? formatMonthKeyThai(latestMonthKey) : '-',
+      ...stats,
+    });
+  }
+
+  return results.sort((a, b) => a.facilityCode.localeCompare(b.facilityCode));
 }

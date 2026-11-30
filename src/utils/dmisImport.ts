@@ -1,9 +1,11 @@
 import * as XLSX from 'xlsx';
 import {
+  computeDmisFacilitySummaries,
   DmisRepRecord,
   DmisRepRecordInput,
   SCHEMA_LIMITS,
 } from '../types/report';
+import { sanitizeUnitCode } from './districtImport';
 import { inferMonthKeyFromPeriod } from './excelV3';
 
 export interface ParsedDmisFileResult {
@@ -12,6 +14,10 @@ export interface ParsedDmisFileResult {
   warnings: string[];
   detectedLayout: 'FLAT_TABLE' | 'GROUPED_PARENT_CHILD' | 'MULTI_SHEET';
   sheetNamesProcessed: string[];
+  hasFacilityColumn: boolean;
+  detectedFacilityCode: string;
+  detectedFacilityName: string;
+  detectedFacilityCount: number;
 }
 
 export interface DmisAnalyzedRow {
@@ -58,14 +64,40 @@ function formatExcelDateCell(val: unknown): string {
     const d = val.getDate();
     const m = val.getMonth();
     const beShort = String(val.getFullYear() + 543).slice(-2);
-    const months = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+    const months = [
+      'ม.ค.',
+      'ก.พ.',
+      'มี.ค.',
+      'เม.ย.',
+      'พ.ค.',
+      'มิ.ย.',
+      'ก.ค.',
+      'ส.ค.',
+      'ก.ย.',
+      'ต.ค.',
+      'พ.ย.',
+      'ธ.ค.',
+    ];
     return `${d} ${months[m] ?? ''} ${beShort}`;
   }
   if (typeof val === 'number' && val > 25000 && val < 80000) {
     const parsed = XLSX.SSF.parse_date_code(val);
     if (parsed && parsed.y && parsed.m && parsed.d) {
       const beShort = String(parsed.y + 543).slice(-2);
-      const months = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+      const months = [
+        'ม.ค.',
+        'ก.พ.',
+        'มี.ค.',
+        'เม.ย.',
+        'พ.ค.',
+        'มิ.ย.',
+        'ก.ค.',
+        'ส.ค.',
+        'ก.ย.',
+        'ต.ค.',
+        'พ.ย.',
+        'ธ.ค.',
+      ];
       return `${parsed.d} ${months[parsed.m - 1] ?? ''} ${beShort}`;
     }
   }
@@ -76,7 +108,7 @@ export function normalizeDmisText(val: string): string {
   return (val || '').trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
-export function buildDmisDedupKey(
+export function buildDmisLegacyDedupKey(
   repNo: string,
   tranId: string,
   claimItemType: string
@@ -87,12 +119,27 @@ export function buildDmisDedupKey(
   return `${rep}::${tran}::${item}`.slice(0, 260);
 }
 
+export function buildDmisDedupKey(
+  repNo: string,
+  tranId: string,
+  claimItemType: string,
+  facilityCode = ''
+): string {
+  const fac = sanitizeUnitCode(facilityCode).toUpperCase();
+  const rep = repNo.trim().toUpperCase();
+  const tran = tranId.trim().toUpperCase();
+  const item = normalizeDmisText(claimItemType);
+  if (fac) {
+    return `${fac}::${rep}::${tran}::${item}`.slice(0, 260);
+  }
+  return `${rep}::${tran}::${item}`.slice(0, 260);
+}
+
 export function inferDmisMonthKey(
   repNo: string,
   serviceDate: string,
   sendDate: string
 ): string {
-  // 1. Check REP No. e.g. DKTP69111500066 or 69111500066
   const repMatch = (repNo || '').match(/^[A-Z_-]*(\d{2})(0[1-9]|1[0-2])\d{2,}/i);
   if (repMatch) {
     const yy = Number(repMatch[1]);
@@ -105,7 +152,6 @@ export function inferDmisMonthKey(
     }
   }
 
-  // 2. Check serviceDate / sendDate
   for (const d of [serviceDate, sendDate]) {
     if (d && d.trim()) {
       const inferred = inferMonthKeyFromPeriod(d);
@@ -120,6 +166,8 @@ export function inferDmisMonthKey(
 }
 
 type DmisColumnField =
+  | 'facilityCode'
+  | 'facilityName'
   | 'repNo'
   | 'tranId'
   | 'fundName'
@@ -139,6 +187,34 @@ function matchHeaderField(rawHeader: string): DmisColumnField | null {
   const h = rawHeader.trim().replace(/\s+/g, ' ').toLowerCase();
   if (!h) return null;
 
+  if (
+    h === 'hcode' ||
+    h === 'hospcode' ||
+    h === 'unit_code' ||
+    h === 'unitcode' ||
+    h === 'facility_code' ||
+    h.includes('รหัสสถานบริการ') ||
+    h.includes('รหัสหน่วยบริการ') ||
+    h.includes('รหัสหน่วยงาน') ||
+    h.includes('รหัส รพ.สต')
+  ) {
+    return 'facilityCode';
+  }
+  if (
+    h === 'hname' ||
+    h === 'hospname' ||
+    h === 'unit_name' ||
+    h === 'facility' ||
+    h === 'facility_name' ||
+    h === 'สถานบริการ' ||
+    h === 'หน่วยบริการ' ||
+    h.includes('ชื่อสถานบริการ') ||
+    h.includes('ชื่อหน่วยบริการ') ||
+    h.includes('ชื่อหน่วยงาน') ||
+    h === 'รพ.สต.'
+  ) {
+    return 'facilityName';
+  }
   if (
     h === 'rep no.' ||
     h === 'rep no' ||
@@ -298,7 +374,6 @@ function expandWorksheetMerges(sheet: XLSX.WorkSheet, grid: unknown[][]): unknow
 
 function decodeBufferSmart(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
-  // Check UTF-8 BOM
   if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
     return new TextDecoder('utf-8').decode(bytes.slice(3));
   }
@@ -308,14 +383,14 @@ function decodeBufferSmart(buffer: ArrayBuffer): string {
   const hasThaiUnicode = /[\u0E00-\u0E7F]/.test(utf8Text);
   const hasHighBytes = bytes.some((b) => b >= 0x80);
 
-  if ((hasReplacementChar || (!hasThaiUnicode && hasHighBytes))) {
+  if (hasReplacementChar || (!hasThaiUnicode && hasHighBytes)) {
     try {
       const tisText = new TextDecoder('windows-874').decode(bytes);
       if (/[\u0E00-\u0E7F]/.test(tisText)) {
         return tisText;
       }
     } catch {
-      // Fallback to utf-8 if windows-874 unsupported
+      // Fallback to utf-8
     }
   }
   return utf8Text;
@@ -344,7 +419,76 @@ function isSummaryOrEmptyRow(cells: unknown[]): boolean {
   return false;
 }
 
-export async function parseDmisRepFile(file: File): Promise<ParsedDmisFileResult> {
+function extractFacilityFromText(text: string): { code?: string; name?: string } {
+  const s = (text || '').trim();
+  if (!s) return {};
+
+  // Pattern like "หน่วยบริการ : 05447 - รพ.สต. ไผ่หลิ่ว" or "สถานบริการ 05447 รพ.สต. ..."
+  const explicitMatch = s.match(
+    /(?:สถานบริการ|หน่วยบริการ|หน่วยงาน|HCODE|รหัสหน่วยบริการ)[:\s]*([a-zA-Z0-9_-]{4,20})(?:\s*[-–·:]\s*|\s+)?(.*)?$/i
+  );
+  if (explicitMatch) {
+    const code = sanitizeUnitCode(explicitMatch[1]);
+    const name = (explicitMatch[2] || '').trim().slice(0, SCHEMA_LIMITS.UNIT_NAME_MAX);
+    if (code) return { code, name: name || undefined };
+  }
+
+  // Pattern like "05447_รพ.สต.ไผ่หลิ่ว" or "05447 รพ.สต. ..."
+  const hcodeMatch = s.match(/\b(\d{5})\b(?:\s*[-–_·]\s*|\s+)?(รพ\.?สต\.?[^\n.]*)?/);
+  if (hcodeMatch) {
+    return {
+      code: hcodeMatch[1],
+      name: hcodeMatch[2]?.trim().slice(0, SCHEMA_LIMITS.UNIT_NAME_MAX) || undefined,
+    };
+  }
+
+  return {};
+}
+
+function splitCombinedFacilityCell(rawCode: string, rawName: string): {
+  code: string;
+  name: string;
+} {
+  let code = sanitizeUnitCode(rawCode);
+  let name = rawName.trim();
+
+  // If rawName is "05447 - รพ.สต. ไผ่หลิ่ว" or "05447 รพ.สต. ไผ่หลิ่ว" and rawCode empty
+  if (!code && name) {
+    const m = name.match(/^([a-zA-Z0-9_-]{4,20})\s*[-–·:]\s*(.+)$/);
+    if (m) {
+      code = sanitizeUnitCode(m[1]);
+      name = m[2].trim();
+    } else {
+      const mSpace = name.match(/^(\d{5})\s+(.+)$/);
+      if (mSpace) {
+        code = sanitizeUnitCode(mSpace[1]);
+        name = mSpace[2].trim();
+      }
+    }
+  }
+
+  // If rawCode actually holds "05447 รพ.สต. ไผ่หลิ่ว"
+  if (rawCode && !name) {
+    const m = rawCode.trim().match(/^([a-zA-Z0-9_-]{4,20})(?:\s*[-–·:]\s*|\s+)(.+)$/);
+    if (m) {
+      code = sanitizeUnitCode(m[1]);
+      name = m[2].trim();
+    }
+  }
+
+  return {
+    code: code.slice(0, SCHEMA_LIMITS.UNIT_CODE_MAX),
+    name: name.slice(0, SCHEMA_LIMITS.UNIT_NAME_MAX),
+  };
+}
+
+export async function parseDmisRepFile(
+  file: File,
+  defaultFacility: { facilityCode: string; facilityName: string } = {
+    facilityCode: '',
+    facilityName: '',
+  }
+): Promise<ParsedDmisFileResult> {
   const fileName = file.name || 'dmis_rep_report';
   const ext = fileName.toLowerCase().split('.').pop() || '';
   const buffer = await file.arrayBuffer();
@@ -361,6 +505,11 @@ export async function parseDmisRepFile(file: File): Promise<ParsedDmisFileResult
   const allRows: DmisRepRecordInput[] = [];
   const sheetNamesProcessed: string[] = [];
   let sawGroupedCarryForward = false;
+  let hasFacilityColumn = false;
+
+  const fromFileName = extractFacilityFromText(fileName);
+  let bannerFacilityCode = fromFileName.code || '';
+  let bannerFacilityName = fromFileName.name || '';
 
   for (const sheetName of workbook.SheetNames) {
     const sheet = workbook.Sheets[sheetName];
@@ -375,7 +524,11 @@ export async function parseDmisRepFile(file: File): Promise<ParsedDmisFileResult
 
     const grid = expandWorksheetMerges(sheet, rawGrid);
 
-    // Locate initial header row (either full flat header or parent header)
+    // Check sheet name & top rows for facility metadata
+    const fromSheetName = extractFacilityFromText(sheetName);
+    if (!bannerFacilityCode && fromSheetName.code) bannerFacilityCode = fromSheetName.code;
+    if (!bannerFacilityName && fromSheetName.name) bannerFacilityName = fromSheetName.name;
+
     let parentColMap: Partial<Record<DmisColumnField, number>> = {};
     let itemColMap: Partial<Record<DmisColumnField, number>> = {};
     let startRowIdx = -1;
@@ -392,7 +545,6 @@ export async function parseDmisRepFile(file: File): Promise<ParsedDmisFileResult
         candidateMap.compensatedAmount !== undefined;
 
       if (hasParentKeys && hasItemKeys && countMapFields(candidateMap) >= 5) {
-        // Flat or merged multi-column table
         parentColMap = candidateMap;
         itemColMap = candidateMap;
         startRowIdx = i + 1;
@@ -400,10 +552,8 @@ export async function parseDmisRepFile(file: File): Promise<ParsedDmisFileResult
       }
 
       if (hasParentKeys && countMapFields(candidateMap) >= 3) {
-        // Possible parent header with item sub-header below it
         parentColMap = candidateMap;
         startRowIdx = i + 1;
-        // Look ahead 1-3 rows for item sub-header
         for (let j = i + 1; j < Math.min(grid.length, i + 4); j++) {
           const subMap = buildColumnMapFromRow(grid[j]);
           if (
@@ -418,15 +568,37 @@ export async function parseDmisRepFile(file: File): Promise<ParsedDmisFileResult
         }
         break;
       }
+
+      // Scan pre-header banner text for facility hints
+      const rowText = grid[i].map((c) => String(c ?? '').trim()).join(' ');
+      const bannerInfo = extractFacilityFromText(rowText);
+      if (bannerInfo.code && !bannerFacilityCode) bannerFacilityCode = bannerInfo.code;
+      if (bannerInfo.name && !bannerFacilityName) bannerFacilityName = bannerInfo.name;
     }
 
-    if (startRowIdx < 0) {
-      continue;
-    }
+    if (startRowIdx < 0) continue;
 
     sheetNamesProcessed.push(sheetName);
 
+    if (
+      parentColMap.facilityCode !== undefined ||
+      parentColMap.facilityName !== undefined
+    ) {
+      hasFacilityColumn = true;
+    }
+
+    const fallbackCode =
+      sanitizeUnitCode(bannerFacilityCode) ||
+      sanitizeUnitCode(defaultFacility.facilityCode) ||
+      '';
+    const fallbackName =
+      bannerFacilityName ||
+      defaultFacility.facilityName ||
+      (fallbackCode ? `สถานบริการ ${fallbackCode}` : '');
+
     let lastParent = {
+      facilityCode: fallbackCode,
+      facilityName: fallbackName,
       repNo: '',
       tranId: '',
       fundName: 'Krungthai Digital Health',
@@ -441,7 +613,6 @@ export async function parseDmisRepFile(file: File): Promise<ParsedDmisFileResult
       const row = grid[r];
       if (!row || isSummaryOrEmptyRow(row)) continue;
 
-      // Dynamic re-detection of repeated parent or sub-header blocks (nested portal exports)
       const possibleHeader = buildColumnMapFromRow(row);
       const headerFieldCount = countMapFields(possibleHeader);
       if (
@@ -450,6 +621,12 @@ export async function parseDmisRepFile(file: File): Promise<ParsedDmisFileResult
       ) {
         if (possibleHeader.repNo !== undefined || possibleHeader.tranId !== undefined) {
           parentColMap = possibleHeader;
+          if (
+            possibleHeader.facilityCode !== undefined ||
+            possibleHeader.facilityName !== undefined
+          ) {
+            hasFacilityColumn = true;
+          }
         }
         if (possibleHeader.claimItemType !== undefined) {
           itemColMap = possibleHeader;
@@ -467,6 +644,10 @@ export async function parseDmisRepFile(file: File): Promise<ParsedDmisFileResult
         return idx !== undefined ? row[idx] : undefined;
       };
 
+      const rawFacCode = cleanStr(getParentVal('facilityCode'), 60);
+      const rawFacName = cleanStr(getParentVal('facilityName'), 200);
+      const parsedFac = splitCombinedFacilityCell(rawFacCode, rawFacName);
+
       const rawRepNo = cleanStr(getParentVal('repNo'), 60);
       const rawTranId = cleanStr(getParentVal('tranId'), 60);
       const rawFund = cleanStr(getParentVal('fundName'), 120);
@@ -476,9 +657,19 @@ export async function parseDmisRepFile(file: File): Promise<ParsedDmisFileResult
       const rawServiceDate = formatExcelDateCell(getParentVal('serviceDate'));
       const rawSendDate = formatExcelDateCell(getParentVal('sendDate'));
 
-      const hasNewParentIdentity = Boolean(rawRepNo || rawTranId || rawPid || rawPatientName);
+      const hasNewParentIdentity = Boolean(
+        parsedFac.code || parsedFac.name || rawRepNo || rawTranId || rawPid || rawPatientName
+      );
       if (hasNewParentIdentity) {
+        const nextFacCode = parsedFac.code || lastParent.facilityCode || fallbackCode;
+        const nextFacName =
+          parsedFac.name ||
+          (parsedFac.code && parsedFac.code !== lastParent.facilityCode
+            ? `สถานบริการ ${parsedFac.code}`
+            : lastParent.facilityName || fallbackName);
         lastParent = {
+          facilityCode: nextFacCode,
+          facilityName: nextFacName,
           repNo: rawRepNo || lastParent.repNo,
           tranId: rawTranId || lastParent.tranId,
           fundName: rawFund || lastParent.fundName || 'Krungthai Digital Health',
@@ -499,24 +690,37 @@ export async function parseDmisRepFile(file: File): Promise<ParsedDmisFileResult
       const rawStatus = cleanStr(getItemVal('claimStatus'), 40);
       const rawDenyNote = cleanStr(getItemVal('denyCodeNote'), 300);
 
-      // Skip parent-only banner rows that don't yet contain an item line
       const hasItemData =
         Boolean(claimItemType) ||
         claimedAmount > 0 ||
         compensatedAmount > 0 ||
         uncompensatedAmount > 0;
 
-      if (!hasItemData) {
-        continue;
-      }
+      if (!hasItemData) continue;
 
       if (!hasNewParentIdentity && lastParent.tranId) {
         sawGroupedCarryForward = true;
       }
 
+      const facilityCode = (
+        parsedFac.code ||
+        lastParent.facilityCode ||
+        fallbackCode ||
+        '00000'
+      ).slice(0, SCHEMA_LIMITS.UNIT_CODE_MAX);
+      const facilityName = (
+        parsedFac.name ||
+        lastParent.facilityName ||
+        fallbackName ||
+        `สถานบริการ ${facilityCode}`
+      ).slice(0, SCHEMA_LIMITS.UNIT_NAME_MAX);
+
       const repNo = (rawRepNo || lastParent.repNo || 'DMIS_REP').slice(0, 60);
       const tranId = (rawTranId || lastParent.tranId || `TX_${r + 1}`).slice(0, 60);
-      const fundName = (rawFund || lastParent.fundName || 'Krungthai Digital Health').slice(0, 120);
+      const fundName = (rawFund || lastParent.fundName || 'Krungthai Digital Health').slice(
+        0,
+        120
+      );
       const pid = (rawPid || lastParent.pid).slice(0, 40);
       const patientName = (rawPatientName || lastParent.patientName).slice(0, 150);
       const inscl = (rawInscl || lastParent.inscl).slice(0, 32);
@@ -531,9 +735,11 @@ export async function parseDmisRepFile(file: File): Promise<ParsedDmisFileResult
       const claimStatus = inferStatus(rawStatus, claimedAmount, compensatedAmount, finalUncomp);
       const denyCodeNote = rawDenyNote || '-';
       const monthKey = inferDmisMonthKey(repNo, serviceDate, sendDate);
-      const dedupKey = buildDmisDedupKey(repNo, tranId, finalItemType);
+      const dedupKey = buildDmisDedupKey(repNo, tranId, finalItemType, facilityCode);
 
       allRows.push({
+        facilityCode,
+        facilityName,
         repNo,
         tranId,
         fundName,
@@ -561,6 +767,7 @@ export async function parseDmisRepFile(file: File): Promise<ParsedDmisFileResult
     );
   }
 
+  const facSet = new Set(allRows.map((r) => r.facilityCode).filter(Boolean));
   const detectedLayout =
     sheetNamesProcessed.length > 1
       ? 'MULTI_SHEET'
@@ -574,7 +781,43 @@ export async function parseDmisRepFile(file: File): Promise<ParsedDmisFileResult
     warnings,
     detectedLayout,
     sheetNamesProcessed,
+    hasFacilityColumn,
+    detectedFacilityCode:
+      sanitizeUnitCode(bannerFacilityCode) ||
+      (facSet.size === 1 ? Array.from(facSet)[0] : '') ||
+      sanitizeUnitCode(defaultFacility.facilityCode),
+    detectedFacilityName:
+      bannerFacilityName ||
+      (facSet.size === 1 ? allRows[0]?.facilityName || '' : '') ||
+      defaultFacility.facilityName,
+    detectedFacilityCount: facSet.size,
   };
+}
+
+export function applyFacilityToDmisRows(
+  rows: DmisRepRecordInput[],
+  facilityCode: string,
+  facilityName: string,
+  forceOverrideAll: boolean
+): DmisRepRecordInput[] {
+  const cleanCode = sanitizeUnitCode(facilityCode) || '00000';
+  const cleanName =
+    facilityName.trim().slice(0, SCHEMA_LIMITS.UNIT_NAME_MAX) || `สถานบริการ ${cleanCode}`;
+
+  return rows.map((r) => {
+    const shouldReplace =
+      forceOverrideAll || !r.facilityCode || r.facilityCode === '00000';
+    const nextCode = shouldReplace ? cleanCode : r.facilityCode;
+    const nextName = shouldReplace
+      ? cleanName
+      : r.facilityName || `สถานบริการ ${nextCode}`;
+    return {
+      ...r,
+      facilityCode: nextCode,
+      facilityName: nextName,
+      dedupKey: buildDmisDedupKey(r.repNo, r.tranId, r.claimItemType, nextCode),
+    };
+  });
 }
 
 export function analyzeDmisDuplicates(
@@ -582,14 +825,30 @@ export function analyzeDmisDuplicates(
   existingRecords: DmisRepRecord[]
 ): DmisDuplicateAnalysis {
   const existingByKey = new Map<string, DmisRepRecord>();
+  const existingByLegacyKey = new Map<string, DmisRepRecord>();
   const existingRepSet = new Set<string>();
   const existingTranSet = new Set<string>();
 
   for (const rec of existingRecords) {
-    const key =
-      rec.dedupKey || buildDmisDedupKey(rec.repNo, rec.tranId, rec.claimItemType);
+    const key = buildDmisDedupKey(
+      rec.repNo,
+      rec.tranId,
+      rec.claimItemType,
+      rec.facilityCode
+    );
+    const legacyKey = buildDmisLegacyDedupKey(
+      rec.repNo,
+      rec.tranId,
+      rec.claimItemType
+    );
     if (!existingByKey.has(key)) {
       existingByKey.set(key, rec);
+    }
+    if (rec.dedupKey && !existingByKey.has(rec.dedupKey)) {
+      existingByKey.set(rec.dedupKey, rec);
+    }
+    if (!existingByLegacyKey.has(legacyKey)) {
+      existingByLegacyKey.set(legacyKey, rec);
     }
     if (rec.repNo) existingRepSet.add(rec.repNo.trim().toUpperCase());
     if (rec.tranId) existingTranSet.add(rec.tranId.trim().toUpperCase());
@@ -605,10 +864,19 @@ export function analyzeDmisDuplicates(
   let duplicateInternalCount = 0;
 
   parsedRows.forEach((record, idx) => {
-    const key =
-      record.dedupKey ||
-      buildDmisDedupKey(record.repNo, record.tranId, record.claimItemType);
-    const existingMatch = existingByKey.get(key);
+    const key = buildDmisDedupKey(
+      record.repNo,
+      record.tranId,
+      record.claimItemType,
+      record.facilityCode
+    );
+    const legacyKey = buildDmisLegacyDedupKey(
+      record.repNo,
+      record.tranId,
+      record.claimItemType
+    );
+    const existingMatch =
+      existingByKey.get(key) ?? existingByLegacyKey.get(legacyKey);
     const repUpper = record.repNo.trim().toUpperCase();
     const tranUpper = record.tranId.trim().toUpperCase();
     const repOrTranExistsInSystem =
@@ -663,9 +931,11 @@ export function analyzeDmisDuplicates(
 }
 
 export function getSampleDmisRecords(): DmisRepRecordInput[] {
-  const fileName = 'DMIS_KTB_REP_Individual_Sample.xlsx';
+  const fileName = 'DMIS_KTB_REP_Individual_MultiFacility_Sample.xlsx';
   const raw: Omit<DmisRepRecordInput, 'dedupKey' | 'monthKey' | 'sourceFileName'>[] = [
     {
+      facilityCode: '05447',
+      facilityName: 'รพ.สต. ไผ่หลิ่ว บ้านรี่ หมู่ที่ 03',
       repNo: 'DKTP69111500066',
       tranId: '691134799568',
       fundName: 'Krungthai Digital Health',
@@ -682,6 +952,8 @@ export function getSampleDmisRecords(): DmisRepRecordInput[] {
       denyCodeNote: '-',
     },
     {
+      facilityCode: '05447',
+      facilityName: 'รพ.สต. ไผ่หลิ่ว บ้านรี่ หมู่ที่ 03',
       repNo: 'DKTP69111500066',
       tranId: '691134799568',
       fundName: 'Krungthai Digital Health',
@@ -698,6 +970,8 @@ export function getSampleDmisRecords(): DmisRepRecordInput[] {
       denyCodeNote: '-',
     },
     {
+      facilityCode: '05447',
+      facilityName: 'รพ.สต. ไผ่หลิ่ว บ้านรี่ หมู่ที่ 03',
       repNo: 'DKTP69111500066',
       tranId: '691134626555',
       fundName: 'Krungthai Digital Health',
@@ -714,6 +988,8 @@ export function getSampleDmisRecords(): DmisRepRecordInput[] {
       denyCodeNote: '-',
     },
     {
+      facilityCode: '05447',
+      facilityName: 'รพ.สต. ไผ่หลิ่ว บ้านรี่ หมู่ที่ 03',
       repNo: 'DKTP69111500066',
       tranId: '691134626555',
       fundName: 'Krungthai Digital Health',
@@ -730,6 +1006,8 @@ export function getSampleDmisRecords(): DmisRepRecordInput[] {
       denyCodeNote: 'DUP01: ขอเบิกซ้ำในวันรับบริการเดียวกัน',
     },
     {
+      facilityCode: '05448',
+      facilityName: 'รพ.สต. บ้านหนองบัว',
       repNo: 'DKTP69113000081',
       tranId: '691148920114',
       fundName: 'Krungthai Digital Health',
@@ -746,6 +1024,26 @@ export function getSampleDmisRecords(): DmisRepRecordInput[] {
       denyCodeNote: '-',
     },
     {
+      facilityCode: '05448',
+      facilityName: 'รพ.สต. บ้านหนองบัว',
+      repNo: 'DKTP69113000081',
+      tranId: '691148920229',
+      fundName: 'Krungthai Digital Health',
+      pid: '3-4011-XXXXX-XX-7',
+      patientName: 'สา**** รั*****',
+      inscl: 'UCS',
+      serviceDate: '23 พ.ย. 69',
+      sendDate: '25 พ.ย. 69',
+      claimItemType: 'บริการตรวจคัดกรองไวรัสตับอักเสบ บี',
+      claimedAmount: 50,
+      compensatedAmount: 50,
+      uncompensatedAmount: 0,
+      claimStatus: 'ชดเชย',
+      denyCodeNote: '-',
+    },
+    {
+      facilityCode: '05449',
+      facilityName: 'รพ.สต. โคกสะอาด',
       repNo: 'DKTP69101500042',
       tranId: '691021883401',
       fundName: 'Krungthai Digital Health',
@@ -762,6 +1060,8 @@ export function getSampleDmisRecords(): DmisRepRecordInput[] {
       denyCodeNote: '-',
     },
     {
+      facilityCode: '05449',
+      facilityName: 'รพ.สต. โคกสะอาด',
       repNo: 'DKTP69101500042',
       tranId: '691021883401',
       fundName: 'Krungthai Digital Health',
@@ -782,12 +1082,19 @@ export function getSampleDmisRecords(): DmisRepRecordInput[] {
   return raw.map((item) => ({
     ...item,
     monthKey: inferDmisMonthKey(item.repNo, item.serviceDate, item.sendDate),
-    dedupKey: buildDmisDedupKey(item.repNo, item.tranId, item.claimItemType),
+    dedupKey: buildDmisDedupKey(
+      item.repNo,
+      item.tranId,
+      item.claimItemType,
+      item.facilityCode
+    ),
     sourceFileName: fileName,
   }));
 }
 
 const EXPORT_HEADERS = [
+  'รหัสสถานบริการ',
+  'ชื่อสถานบริการ',
   'REP No.',
   'Trans ID',
   'กองทุน',
@@ -806,6 +1113,8 @@ const EXPORT_HEADERS = [
 
 function toExportRow(r: DmisRepRecordInput): (string | number)[] {
   return [
+    r.facilityCode || '-',
+    r.facilityName || '-',
     r.repNo,
     r.tranId,
     r.fundName,
@@ -823,26 +1132,30 @@ function toExportRow(r: DmisRepRecordInput): (string | number)[] {
   ];
 }
 
+const DEFAULT_COL_WIDTHS = [
+  { wch: 14 },
+  { wch: 28 },
+  { wch: 18 },
+  { wch: 15 },
+  { wch: 24 },
+  { wch: 19 },
+  { wch: 20 },
+  { wch: 8 },
+  { wch: 14 },
+  { wch: 14 },
+  { wch: 36 },
+  { wch: 12 },
+  { wch: 12 },
+  { wch: 12 },
+  { wch: 14 },
+  { wch: 30 },
+];
+
 export function downloadDmisTemplateExcel(): void {
-  const samples = getSampleDmisRecords().slice(0, 4);
+  const samples = getSampleDmisRecords().slice(0, 6);
   const aoa: (string | number)[][] = [EXPORT_HEADERS, ...samples.map(toExportRow)];
   const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws['!cols'] = [
-    { wch: 18 },
-    { wch: 15 },
-    { wch: 24 },
-    { wch: 19 },
-    { wch: 20 },
-    { wch: 8 },
-    { wch: 14 },
-    { wch: 14 },
-    { wch: 36 },
-    { wch: 12 },
-    { wch: 12 },
-    { wch: 12 },
-    { wch: 14 },
-    { wch: 30 },
-  ];
+  ws['!cols'] = DEFAULT_COL_WIDTHS;
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'REP_Individual_DMIS');
   XLSX.writeFile(wb, 'Template_DMIS_KTB_REP_Individual.xlsx');
@@ -850,10 +1163,12 @@ export function downloadDmisTemplateExcel(): void {
 
 export function downloadDmisReportExcel(
   records: DmisRepRecord[],
-  unitCode = '05447'
+  fileTag = '05447'
 ): void {
   const aoa: (string | number)[][] = [
-    [`รายงานข้อมูลการจ่ายชดเชยโรคเฉพาะ (Seamless For DMIS) · กองทุน Krungthai Digital Health · หน่วยงาน ${unitCode}`],
+    [
+      `รายงานข้อมูลการจ่ายชดเชยโรคเฉพาะ (Seamless For DMIS) · กองทุน Krungthai Digital Health · ${fileTag}`,
+    ],
     EXPORT_HEADERS,
     ...records.map(toExportRow),
   ];
@@ -870,6 +1185,8 @@ export function downloadDmisReportExcel(
     '',
     '',
     '',
+    '',
+    '',
     Number(totalClaimed.toFixed(2)),
     Number(totalComp.toFixed(2)),
     Number(totalUncomp.toFixed(2)),
@@ -878,30 +1195,145 @@ export function downloadDmisReportExcel(
   ]);
 
   const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws['!cols'] = [
-    { wch: 18 },
-    { wch: 15 },
-    { wch: 24 },
-    { wch: 19 },
-    { wch: 20 },
-    { wch: 8 },
-    { wch: 14 },
-    { wch: 14 },
-    { wch: 36 },
-    { wch: 12 },
-    { wch: 12 },
-    { wch: 12 },
-    { wch: 14 },
-    { wch: 30 },
-  ];
+  ws['!cols'] = DEFAULT_COL_WIDTHS;
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'REP_Individual_DMIS');
-  XLSX.writeFile(wb, `DMIS_KTB_REP_Individual_${unitCode}.xlsx`);
+  XLSX.writeFile(wb, `DMIS_KTB_REP_Individual_${fileTag}.xlsx`);
+}
+
+function makeUniqueSheetName(base: string, used: Set<string>): string {
+  const sanitized = base.replace(/[\\/?*[\]:]/g, '_').trim() || 'Sheet';
+  let candidate = sanitized.slice(0, 31);
+  let counter = 2;
+  while (used.has(candidate)) {
+    const suffix = `_${counter}`;
+    candidate = `${sanitized.slice(0, 31 - suffix.length)}${suffix}`;
+    counter += 1;
+  }
+  used.add(candidate);
+  return candidate;
+}
+
+export function downloadDmisExcelByFacility(
+  records: DmisRepRecord[],
+  fallbackUnit?: { unitCode: string; unitName: string },
+  fileTag = 'ByFacility'
+): void {
+  const wb = XLSX.utils.book_new();
+  const usedSheetNames = new Set<string>();
+  const facSummaries = computeDmisFacilitySummaries(records, fallbackUnit);
+
+  // Sheet 1: Facility Summary Comparison
+  const summaryAoa: (string | number)[][] = [
+    ['สรุปรายงานการจ่ายชดเชยโรคเฉพาะ (Seamless For DMIS) แยกรายสถานบริการ · กองทุน Krungthai Digital Health'],
+    [
+      'รหัสสถานบริการ',
+      'ชื่อสถานบริการ',
+      'เดือนล่าสุด',
+      'จำนวน REP No.',
+      'จำนวน Trans ID',
+      'จำนวนรายการขอเบิก',
+      'ยอดเรียกเก็บ (บาท)',
+      'ยอดชดเชย (บาท)',
+      'ยอดไม่ชดเชย (บาท)',
+      'อัตราชดเชย (%)',
+    ],
+    ...facSummaries.map((f) => [
+      f.facilityCode,
+      f.facilityName,
+      f.latestMonthLabelTh,
+      f.uniqueRepCount,
+      f.uniqueTransCount,
+      f.itemCount,
+      Number(f.totalClaimed.toFixed(2)),
+      Number(f.totalCompensated.toFixed(2)),
+      Number(f.totalUncompensated.toFixed(2)),
+      Number(f.compensationRatePct.toFixed(2)),
+    ]),
+  ];
+
+  const grandClaimed = facSummaries.reduce((s, f) => s + f.totalClaimed, 0);
+  const grandComp = facSummaries.reduce((s, f) => s + f.totalCompensated, 0);
+  const grandUncomp = facSummaries.reduce((s, f) => s + f.totalUncompensated, 0);
+  summaryAoa.push([
+    'รวมทุกสถานบริการ',
+    `${facSummaries.length} แห่ง`,
+    '',
+    facSummaries.reduce((s, f) => s + f.uniqueRepCount, 0),
+    facSummaries.reduce((s, f) => s + f.uniqueTransCount, 0),
+    facSummaries.reduce((s, f) => s + f.itemCount, 0),
+    Number(grandClaimed.toFixed(2)),
+    Number(grandComp.toFixed(2)),
+    Number(grandUncomp.toFixed(2)),
+    grandClaimed > 0 ? Number(((grandComp / grandClaimed) * 100).toFixed(2)) : 0,
+  ]);
+
+  const wsSummary = XLSX.utils.aoa_to_sheet(summaryAoa);
+  wsSummary['!cols'] = [
+    { wch: 16 },
+    { wch: 32 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 15 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 14 },
+  ];
+  XLSX.utils.book_append_sheet(
+    wb,
+    wsSummary,
+    makeUniqueSheetName('สรุปรายสถานบริการ', usedSheetNames)
+  );
+
+  // Sheet 2+: Dedicated Sheet per Facility
+  for (const fac of facSummaries) {
+    const facRows = records.filter(
+      (r) =>
+        (r.facilityCode || fallbackUnit?.unitCode || 'UNASSIGNED').trim() ===
+        fac.facilityCode
+    );
+    const facAoa: (string | number)[][] = [
+      [
+        `รายงาน REP Individual (Seamless For DMIS) · ${fac.facilityCode} ${fac.facilityName}`,
+      ],
+      EXPORT_HEADERS,
+      ...facRows.map(toExportRow),
+      [
+        fac.facilityCode,
+        `รวม ${fac.facilityName} (${facRows.length} รายการ)`,
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        Number(fac.totalClaimed.toFixed(2)),
+        Number(fac.totalCompensated.toFixed(2)),
+        Number(fac.totalUncompensated.toFixed(2)),
+        '',
+        '',
+      ],
+    ];
+    const wsFac = XLSX.utils.aoa_to_sheet(facAoa);
+    wsFac['!cols'] = DEFAULT_COL_WIDTHS;
+    XLSX.utils.book_append_sheet(
+      wb,
+      wsFac,
+      makeUniqueSheetName(`${fac.facilityCode}_${fac.facilityName}`, usedSheetNames)
+    );
+  }
+
+  XLSX.writeFile(wb, `DMIS_KTB_ByFacility_${fileTag}.xlsx`);
 }
 
 export function downloadDmisReportCsv(
   records: DmisRepRecord[],
-  unitCode = '05447'
+  fileTag = '05447'
 ): void {
   const escapeCsv = (val: string | number) => {
     const s = String(val ?? '');
@@ -911,9 +1343,17 @@ export function downloadDmisReportCsv(
     return s;
   };
 
+  const sorted = [...records].sort((a, b) => {
+    const fCmp = (a.facilityCode || '').localeCompare(b.facilityCode || '');
+    if (fCmp !== 0) return fCmp;
+    const rCmp = a.repNo.localeCompare(b.repNo);
+    if (rCmp !== 0) return rCmp;
+    return a.tranId.localeCompare(b.tranId);
+  });
+
   const lines = [
     EXPORT_HEADERS.map(escapeCsv).join(','),
-    ...records.map((r) => toExportRow(r).map(escapeCsv).join(',')),
+    ...sorted.map((r) => toExportRow(r).map(escapeCsv).join(',')),
   ];
   const blob = new Blob(['\uFEFF' + lines.join('\r\n')], {
     type: 'text/csv;charset=utf-8;',
@@ -921,7 +1361,7 @@ export function downloadDmisReportCsv(
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `DMIS_KTB_REP_Individual_${unitCode}.csv`;
+  a.download = `DMIS_KTB_REP_Individual_${fileTag}.csv`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
