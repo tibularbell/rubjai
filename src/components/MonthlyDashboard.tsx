@@ -13,6 +13,7 @@ import {
   RepTransaction,
 } from '../types/report';
 import { AnnualCumulativeAreaChart } from './AnnualCumulativeAreaChart';
+import { CalendarView } from './CalendarView';
 import { MonthlyTrendLineChart } from './MonthlyTrendLineChart';
 import { SixMonthComparisonBarChart } from './SixMonthComparisonBarChart';
 
@@ -48,7 +49,7 @@ export const MonthlyDashboard: React.FC<MonthlyDashboardProps> = ({
 }) => {
   const [selectedMonth, setSelectedMonth] = useState<string>('ALL');
   const [selectedFiscalYear, setSelectedFiscalYear] = useState<number | null>(null);
-  const [dashboardTab, setDashboardTab] = useState<'all' | 'monthly' | 'annual'>('all');
+  const [dashboardTab, setDashboardTab] = useState<'all' | 'monthly' | 'annual' | 'calendar'>('all');
   const [hoveredMonth, setHoveredMonth] = useState<string | null>(null);
   const [loadingSample, setLoadingSample] = useState(false);
 
@@ -186,11 +187,11 @@ export const MonthlyDashboard: React.FC<MonthlyDashboardProps> = ({
     <div className="space-y-6">
       {/* Dashboard View Sub-Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl px-4 py-3">
-        <div className="inline-flex items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg">
+        <div className="inline-flex items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg overflow-x-auto max-w-full">
           <button
             type="button"
             onClick={() => setDashboardTab('all')}
-            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
               dashboardTab === 'all'
                 ? 'bg-white text-teal-800 shadow-xs border border-slate-200'
                 : 'text-slate-600 hover:text-slate-900'
@@ -201,7 +202,7 @@ export const MonthlyDashboard: React.FC<MonthlyDashboardProps> = ({
           <button
             type="button"
             onClick={() => setDashboardTab('monthly')}
-            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
               dashboardTab === 'monthly'
                 ? 'bg-white text-teal-800 shadow-xs border border-slate-200'
                 : 'text-slate-600 hover:text-slate-900'
@@ -211,8 +212,19 @@ export const MonthlyDashboard: React.FC<MonthlyDashboardProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => setDashboardTab('calendar')}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              dashboardTab === 'calendar'
+                ? 'bg-white text-teal-800 shadow-xs border border-slate-200'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            ปฏิทินรับเงินชดเชย (Calendar View)
+          </button>
+          <button
+            type="button"
             onClick={() => setDashboardTab('annual')}
-            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
               dashboardTab === 'annual'
                 ? 'bg-white text-teal-800 shadow-xs border border-slate-200'
                 : 'text-slate-600 hover:text-slate-900'
@@ -345,8 +357,8 @@ export const MonthlyDashboard: React.FC<MonthlyDashboardProps> = ({
         </div>
       </section>
 
-      {/* Monthly Section (hidden when focusing solely on Annual Cumulative Overview tab) */}
-      {dashboardTab !== 'annual' && (
+      {/* Monthly Section */}
+      {(dashboardTab === 'all' || dashboardTab === 'monthly') && (
         <>
       {/* Month Segmented Filter */}
       <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-slate-200">
@@ -877,8 +889,19 @@ export const MonthlyDashboard: React.FC<MonthlyDashboardProps> = ({
         </>
       )}
 
+      {/* Calendar View: Compensation Schedule & Cashflow Liquidity Planner */}
+      {(dashboardTab === 'all' || dashboardTab === 'calendar') && (
+        <CalendarView
+          records={records}
+          repTransactions={repTransactions}
+          selectedMonth={selectedMonth}
+          onSelectMonth={(m) => setSelectedMonth(m)}
+          onNavigateMonthlyReport={onNavigateMonthlyReport}
+        />
+      )}
+
       {/* Annual Cumulative Overview Area Chart (visible in All and Annual tabs) */}
-      {dashboardTab !== 'monthly' && (
+      {(dashboardTab === 'all' || dashboardTab === 'annual') && (
         <AnnualCumulativeAreaChart
           key={dashboardTab === 'annual' ? 'annual-expanded' : 'annual-default'}
           records={records}

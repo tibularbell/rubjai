@@ -452,6 +452,7 @@ function MainApp() {
       <ImportModal
         open={importOpen}
         onClose={() => setImportOpen(false)}
+        existingRecords={claimRecords}
         existingCount={claimRecords.length}
         onConfirmImport={async (rows, mode, transactions) => {
           await importClaimRecords(rows, mode, transactions);
