@@ -605,6 +605,143 @@
         "note",
         "createdAt"
       ]
+    },
+    "DmisRepRecord": {
+      "title": "DmisRepRecord",
+      "description": "Individual disease-specific compensation record (Seamless For DMIS / Krungthai Digital Health REP Individual).",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "unitId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "repNo": {
+          "type": "string",
+          "description": "REP No. e.g. DKTP69111500066",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "tranId": {
+          "type": "string",
+          "description": "Transaction ID",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "fundName": {
+          "type": "string",
+          "description": "Fund name e.g. Krungthai Digital Health",
+          "maxLength": 120
+        },
+        "pid": {
+          "type": "string",
+          "description": "Masked PDPA National ID",
+          "maxLength": 40
+        },
+        "patientName": {
+          "type": "string",
+          "description": "Masked PDPA patient full name",
+          "maxLength": 150
+        },
+        "inscl": {
+          "type": "string",
+          "description": "Entitlement code e.g. WEL",
+          "maxLength": 32
+        },
+        "serviceDate": {
+          "type": "string",
+          "description": "Service date string",
+          "maxLength": 40
+        },
+        "sendDate": {
+          "type": "string",
+          "description": "Submission date string",
+          "maxLength": 40
+        },
+        "monthKey": {
+          "type": "string",
+          "description": "Normalized YYYY-MM month key",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "claimItemType": {
+          "type": "string",
+          "description": "Requested service item category (รายการประเภทที่ขอเบิก)",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "claimedAmount": { "type": "number" },
+        "compensatedAmount": { "type": "number" },
+        "uncompensatedAmount": { "type": "number" },
+        "claimStatus": {
+          "type": "string",
+          "description": "Compensation status e.g. ชดเชย, ไม่ชดเชย",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "denyCodeNote": {
+          "type": "string",
+          "description": "Remarks or DENY CODE",
+          "maxLength": 300
+        },
+        "dedupKey": {
+          "type": "string",
+          "description": "Normalized composite key for duplicate detection",
+          "minLength": 1,
+          "maxLength": 260
+        },
+        "sourceFileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "importBatchId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "unitId",
+        "repNo",
+        "tranId",
+        "fundName",
+        "pid",
+        "patientName",
+        "inscl",
+        "serviceDate",
+        "sendDate",
+        "monthKey",
+        "claimItemType",
+        "claimedAmount",
+        "compensatedAmount",
+        "uncompensatedAmount",
+        "claimStatus",
+        "denyCodeNote",
+        "dedupKey",
+        "sourceFileName",
+        "importBatchId",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -635,6 +772,10 @@
     "/units/{unitId}/districtRecords/{recordId}": {
       "schema": { "$ref": "#/entities/DistrictClaimRecord" },
       "description": "District-level aggregated V.3 5367 period records tagged by source RPHST unitCode."
+    },
+    "/units/{unitId}/dmisRepRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/DmisRepRecord" },
+      "description": "Individual disease-specific compensation records (Seamless For DMIS / Krungthai Digital Health REP Individual)."
     }
   }
 }

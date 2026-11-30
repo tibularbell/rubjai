@@ -21,6 +21,8 @@ import {
   DistrictClaimRecord,
   DistrictFileFormat,
   DistrictImportFile,
+  DmisRepRecord,
+  DmisRepRecordInput,
   RepTransaction,
   RepTransactionInput,
   SCHEMA_LIMITS,
@@ -32,6 +34,11 @@ import {
   getSampleDistrictUnitBatches,
   sanitizeUnitCode,
 } from '../utils/districtImport';
+import {
+  analyzeDmisDuplicates,
+  buildDmisDedupKey,
+  getSampleDmisRecords,
+} from '../utils/dmisImport';
 import type { RphstBackupPayload } from '../utils/jsonBackup';
 
 function clampNum(n: number): number {
@@ -63,6 +70,7 @@ export function useRphstData() {
   const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>([]);
   const [districtFiles, setDistrictFiles] = useState<DistrictImportFile[]>([]);
   const [districtRecords, setDistrictRecords] = useState<DistrictClaimRecord[]>([]);
+  const [dmisRepRecords, setDmisRepRecords] = useState<DmisRepRecord[]>([]);
   const [apiSyncStatus, setApiSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
   const [syncErrorMsg, setSyncErrorMsg] = useState<string | null>(null);
 
@@ -81,6 +89,7 @@ export function useRphstData() {
         setApiKeys([]);
         setDistrictFiles([]);
         setDistrictRecords([]);
+        setDmisRepRecords([]);
         setLoadingData(false);
       }
     });
@@ -434,6 +443,59 @@ export function useRphstData() {
       }
     );
 
+    const dmisPath = `units/${uid}/dmisRepRecords`;
+    const dmisQuery = query(
+      collection(db, dmisPath),
+      where('ownerUid', '==', uid)
+    );
+    const unsubDmis = onSnapshot(
+      dmisQuery,
+      (snap) => {
+        const list: DmisRepRecord[] = snap.docs
+          .map((d) => {
+            const v = d.data();
+            return {
+              id: d.id,
+              ownerUid: String(v.ownerUid),
+              unitId: String(v.unitId),
+              repNo: String(v.repNo || ''),
+              tranId: String(v.tranId || ''),
+              fundName: String(v.fundName || 'Krungthai Digital Health'),
+              pid: String(v.pid || ''),
+              patientName: String(v.patientName || ''),
+              inscl: String(v.inscl || ''),
+              serviceDate: String(v.serviceDate || ''),
+              sendDate: String(v.sendDate || ''),
+              monthKey: String(v.monthKey || ''),
+              claimItemType: String(v.claimItemType || ''),
+              claimedAmount: Number(v.claimedAmount) || 0,
+              compensatedAmount: Number(v.compensatedAmount) || 0,
+              uncompensatedAmount: Number(v.uncompensatedAmount) || 0,
+              claimStatus: String(v.claimStatus || ''),
+              denyCodeNote: String(v.denyCodeNote || '-'),
+              dedupKey: String(v.dedupKey || ''),
+              sourceFileName: String(v.sourceFileName || ''),
+              importBatchId: String(v.importBatchId || ''),
+              createdAt: v.createdAt,
+              updatedAt: v.updatedAt,
+            };
+          })
+          .sort((a, b) => {
+            const mCmp = b.monthKey.localeCompare(a.monthKey);
+            if (mCmp !== 0) return mCmp;
+            const rCmp = b.repNo.localeCompare(a.repNo);
+            if (rCmp !== 0) return rCmp;
+            const tCmp = a.tranId.localeCompare(b.tranId);
+            if (tCmp !== 0) return tCmp;
+            return a.claimItemType.localeCompare(b.claimItemType);
+          });
+        setDmisRepRecords(list);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, dmisPath);
+      }
+    );
+
     return () => {
       unsubUnit();
       unsubClaims();
@@ -442,6 +504,7 @@ export function useRphstData() {
       unsubKeys();
       unsubDistFiles();
       unsubDistRecs();
+      unsubDmis();
     };
   }, [authReady, user]);
 
@@ -1215,6 +1278,154 @@ export function useRphstData() {
     }
   }, [user, unitProfile, districtFiles, districtRecords, importDistrictFile]);
 
+  // 6. Seamless For DMIS (Krungthai Digital Health REP Individual) actions
+  const importDmisRecords = useCallback(
+    async (params: {
+      recordsToCreate: DmisRepRecordInput[];
+      recordsToOverwrite: { existingId: string; data: DmisRepRecordInput }[];
+    }) => {
+      if (!user) throw new Error('กรุณาเข้าสู่ระบบก่อนนำเข้าข้อมูล');
+      const uid = user.uid;
+      const dmisPath = `units/${uid}/dmisRepRecords`;
+      const batchId = `dmis_${Date.now()}`;
+
+      const normalizePayload = (r: DmisRepRecordInput) => {
+        const repNo = (r.repNo || 'DMIS_REP').trim().slice(0, 60);
+        const tranId = (r.tranId || 'TX').trim().slice(0, 60);
+        const claimItemType =
+          (r.claimItemType || 'รายการชดเชยโรคเฉพาะ (DMIS)').trim().slice(0, 240);
+        const monthKey = SCHEMA_LIMITS.MONTH_KEY_REGEX.test(r.monthKey)
+          ? r.monthKey
+          : '2026-11';
+        return {
+          repNo,
+          tranId,
+          fundName: (r.fundName || 'Krungthai Digital Health').trim().slice(0, 120),
+          pid: (r.pid || '').trim().slice(0, 40),
+          patientName: (r.patientName || '').trim().slice(0, 150),
+          inscl: (r.inscl || '').trim().slice(0, 32),
+          serviceDate: (r.serviceDate || '').trim().slice(0, 40),
+          sendDate: (r.sendDate || '').trim().slice(0, 40),
+          monthKey,
+          claimItemType,
+          claimedAmount: clampNum(r.claimedAmount),
+          compensatedAmount: clampNum(r.compensatedAmount),
+          uncompensatedAmount: clampNum(r.uncompensatedAmount),
+          claimStatus: (r.claimStatus || 'ชดเชย').trim().slice(0, 40),
+          denyCodeNote: (r.denyCodeNote || '-').trim().slice(0, 300),
+          dedupKey: (r.dedupKey || buildDmisDedupKey(repNo, tranId, claimItemType)).slice(0, 260),
+          sourceFileName: (r.sourceFileName || 'dmis_import').trim().slice(0, 240),
+          importBatchId: batchId,
+        };
+      };
+
+      try {
+        // Overwrite matching duplicate records in-place
+        for (let i = 0; i < params.recordsToOverwrite.length; i += 400) {
+          const chunk = params.recordsToOverwrite.slice(i, i + 400);
+          const batch = writeBatch(db);
+          for (const item of chunk) {
+            batch.update(doc(db, dmisPath, item.existingId), {
+              ...normalizePayload(item.data),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+        }
+
+        // Create new DMIS records
+        const tsSeed = Date.now();
+        for (let i = 0; i < params.recordsToCreate.length; i += 400) {
+          const chunk = params.recordsToCreate.slice(i, i + 400);
+          const batch = writeBatch(db);
+          chunk.forEach((r, idx) => {
+            const docId = `dmis_${tsSeed}_${i + idx}_${Math.random().toString(36).slice(2, 5)}`;
+            batch.set(doc(db, dmisPath, docId), {
+              ownerUid: uid,
+              unitId: uid,
+              ...normalizePayload(r),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          });
+          await batch.commit();
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, dmisPath);
+      }
+    },
+    [user]
+  );
+
+  const deleteDmisRecord = useCallback(
+    async (recordId: string) => {
+      if (!user) return;
+      const uid = user.uid;
+      const docPath = `units/${uid}/dmisRepRecords/${recordId}`;
+      try {
+        await deleteDoc(doc(db, `units/${uid}/dmisRepRecords`, recordId));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, docPath);
+      }
+    },
+    [user]
+  );
+
+  const deleteDmisByRepNo = useCallback(
+    async (repNo: string) => {
+      if (!user) return;
+      const uid = user.uid;
+      const dmisPath = `units/${uid}/dmisRepRecords`;
+      const targets = dmisRepRecords.filter((r) => r.repNo === repNo);
+      if (targets.length === 0) return;
+      try {
+        for (let i = 0; i < targets.length; i += 400) {
+          const batch = writeBatch(db);
+          for (const rec of targets.slice(i, i + 400)) {
+            batch.delete(doc(db, dmisPath, rec.id));
+          }
+          await batch.commit();
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, dmisPath);
+      }
+    },
+    [user, dmisRepRecords]
+  );
+
+  const clearAllDmisRecords = useCallback(async () => {
+    if (!user || dmisRepRecords.length === 0) return;
+    const uid = user.uid;
+    const dmisPath = `units/${uid}/dmisRepRecords`;
+    try {
+      for (let i = 0; i < dmisRepRecords.length; i += 400) {
+        const batch = writeBatch(db);
+        for (const rec of dmisRepRecords.slice(i, i + 400)) {
+          batch.delete(doc(db, dmisPath, rec.id));
+        }
+        await batch.commit();
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, dmisPath);
+    }
+  }, [user, dmisRepRecords]);
+
+  const loadSampleDmisData = useCallback(async () => {
+    if (!user) return;
+    const samples = getSampleDmisRecords();
+    const analysis = analyzeDmisDuplicates(samples, dmisRepRecords);
+    const toCreate = analysis.rows
+      .filter((r) => r.status === 'new')
+      .map((r) => r.record);
+    const toOverwrite = analysis.rows
+      .filter((r) => r.status === 'duplicate_existing' && r.matchedExistingId)
+      .map((r) => ({ existingId: r.matchedExistingId!, data: r.record }));
+    await importDmisRecords({
+      recordsToCreate: toCreate,
+      recordsToOverwrite: toOverwrite,
+    });
+  }, [user, dmisRepRecords, importDmisRecords]);
+
   return {
     user,
     authReady,
@@ -1226,6 +1437,7 @@ export function useRphstData() {
     apiKeys,
     districtFiles,
     districtRecords,
+    dmisRepRecords,
     apiSyncStatus,
     syncErrorMsg,
     syncApiGateway,
@@ -1246,5 +1458,10 @@ export function useRphstData() {
     deleteDistrictUnit,
     clearDistrictData,
     loadSampleDistrictData,
+    importDmisRecords,
+    deleteDmisRecord,
+    deleteDmisByRepNo,
+    clearAllDmisRecords,
+    loadSampleDmisData,
   };
 }

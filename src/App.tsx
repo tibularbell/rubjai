@@ -5,6 +5,7 @@ import {
   Building2,
   DatabaseBackup,
   FileText,
+  HeartPulse,
   KeyRound,
   LogIn,
   LogOut,
@@ -15,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { ApiConsoleView } from './components/ApiConsoleView';
+import { DmisReportView } from './components/DmisReportView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ImportModal } from './components/ImportModal';
 import { ManualModal } from './components/ManualModal';
@@ -27,7 +29,7 @@ import { signInWithGoogle, signOutUser } from './firebase';
 import { useRphstData } from './hooks/useRphstData';
 import { getSampleRepTransactions, getSampleV3Rows } from './utils/excelV3';
 
-type ActiveTab = 'dashboard' | 'monthlyReport' | 'grid' | 'sso' | 'district' | 'api';
+type ActiveTab = 'dashboard' | 'monthlyReport' | 'grid' | 'dmis' | 'sso' | 'district' | 'api';
 
 function MainApp() {
   const {
@@ -41,6 +43,7 @@ function MainApp() {
     apiKeys,
     districtFiles,
     districtRecords,
+    dmisRepRecords,
     apiSyncStatus,
     syncErrorMsg,
     syncApiGateway,
@@ -60,6 +63,11 @@ function MainApp() {
     deleteDistrictUnit,
     clearDistrictData,
     loadSampleDistrictData,
+    importDmisRecords,
+    deleteDmisRecord,
+    deleteDmisByRepNo,
+    clearAllDmisRecords,
+    loadSampleDmisData,
   } = useRphstData();
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
@@ -160,6 +168,12 @@ function MainApp() {
       label: 'ตารางข้อมูล V.3 5367',
       shortLabel: 'ตาราง V.3',
       icon: <Table2 className="w-4 h-4" />,
+    },
+    {
+      id: 'dmis',
+      label: 'โรคเฉพาะ (DMIS / KTB)',
+      shortLabel: 'DMIS / KTB',
+      icon: <HeartPulse className="w-4 h-4" />,
     },
     {
       id: 'sso',
@@ -349,7 +363,7 @@ function MainApp() {
           </div>
 
           {/* Zone 2: single-line nav links */}
-          <nav className="hidden md:flex items-center gap-5 text-sm font-medium text-slate-600">
+          <nav className="hidden md:flex items-center gap-4 text-sm font-medium text-slate-600 overflow-x-auto">
             {navItems.map((item) => (
               <button
                 key={item.id}
@@ -432,6 +446,22 @@ function MainApp() {
                 await clearAllClaimRecords();
                 showToast('ล้างข้อมูลตารางทั้งหมดเรียบร้อยแล้ว');
               }}
+              onNotify={showToast}
+            />
+          )}
+
+          {activeTab === 'dmis' && (
+            <DmisReportView
+              unitProfile={unitProfile}
+              records={dmisRepRecords}
+              onImportDmis={importDmisRecords}
+              onDeleteRecord={async (id) => {
+                await deleteDmisRecord(id);
+                showToast('ลบรายการ DMIS เรียบร้อยแล้ว');
+              }}
+              onDeleteByRepNo={deleteDmisByRepNo}
+              onClearAll={clearAllDmisRecords}
+              onLoadSample={loadSampleDmisData}
               onNotify={showToast}
             />
           )}

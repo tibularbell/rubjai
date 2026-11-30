@@ -10,6 +10,7 @@
    - `ssoSubmissions`: Terminal status `'acknowledged'` cannot be reverted or modified once acknowledged; only `'submitted' -> 'acknowledged'` transition is permitted, and financial totals are immutable.
    - `apiKeys`: Terminal status `'revoked'` cannot be reactivated; only `'active' -> 'revoked'` transition is permitted, and `keyHash`/`keyPrefix` are immutable.
    - `repTransactions`: Patient/transaction-level PII (`pid`, `fullName`, `hn`) is strictly scoped to verified unit owner (`ownerUid == request.auth.uid && unitId == unitId`) and immutable once imported (re-import replaces via delete+create).
+   - `dmisRepRecords`: Seamless For DMIS (Krungthai Digital Health REP Individual) patient/claim items are strictly scoped to verified unit owner (`ownerUid == request.auth.uid && unitId == unitId`). Updates for duplicate overwrite keep `ownerUid`, `unitId`, and `createdAt` immutable and validate `updatedAt == request.time` plus strict numeric/string bounds.
 5. **Temporal Integrity**: All `createdAt` and `updatedAt` timestamps MUST equal `request.time`.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads

@@ -643,4 +643,87 @@ export function computeDistrictUnitSummaries(
   return summaries.sort((a, b) => a.unitCode.localeCompare(b.unitCode));
 }
 
+export type DmisDuplicatePolicy = 'skip_duplicates' | 'overwrite_duplicates';
 
+export interface DmisRepRecordInput {
+  repNo: string;
+  tranId: string;
+  fundName: string;
+  pid: string;
+  patientName: string;
+  inscl: string;
+  serviceDate: string;
+  sendDate: string;
+  monthKey: string;
+  claimItemType: string;
+  claimedAmount: number;
+  compensatedAmount: number;
+  uncompensatedAmount: number;
+  claimStatus: string;
+  denyCodeNote: string;
+  dedupKey: string;
+  sourceFileName: string;
+}
+
+export interface DmisRepRecord extends DmisRepRecordInput {
+  id: string;
+  ownerUid: string;
+  unitId: string;
+  importBatchId: string;
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
+}
+
+export interface DmisSummaryStats {
+  itemCount: number;
+  uniqueTransCount: number;
+  uniqueRepCount: number;
+  uniquePatientCount: number;
+  totalClaimed: number;
+  totalCompensated: number;
+  totalUncompensated: number;
+  compensatedItemCount: number;
+  uncompensatedItemCount: number;
+  compensationRatePct: number;
+}
+
+export function computeDmisSummaryStats(records: DmisRepRecord[]): DmisSummaryStats {
+  const tranSet = new Set<string>();
+  const repSet = new Set<string>();
+  const pidSet = new Set<string>();
+  let totalClaimed = 0;
+  let totalCompensated = 0;
+  let totalUncompensated = 0;
+  let compensatedItemCount = 0;
+  let uncompensatedItemCount = 0;
+
+  for (const r of records) {
+    if (r.tranId) tranSet.add(r.tranId);
+    if (r.repNo) repSet.add(r.repNo);
+    if (r.pid) pidSet.add(r.pid);
+    totalClaimed += r.claimedAmount || 0;
+    totalCompensated += r.compensatedAmount || 0;
+    totalUncompensated += r.uncompensatedAmount || 0;
+    if ((r.compensatedAmount || 0) > 0 && (r.uncompensatedAmount || 0) === 0) {
+      compensatedItemCount += 1;
+    } else if ((r.compensatedAmount || 0) === 0) {
+      uncompensatedItemCount += 1;
+    } else {
+      compensatedItemCount += 1;
+    }
+  }
+
+  return {
+    itemCount: records.length,
+    uniqueTransCount: tranSet.size,
+    uniqueRepCount: repSet.size,
+    uniquePatientCount: pidSet.size,
+    totalClaimed,
+    totalCompensated,
+    totalUncompensated,
+    compensatedItemCount,
+    uncompensatedItemCount,
+    compensationRatePct:
+      totalClaimed > 0 ? Math.min(100, (totalCompensated / totalClaimed) * 100) : 0,
+  };
+}
